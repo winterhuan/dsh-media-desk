@@ -13,7 +13,9 @@ import { validateRuleProposal } from './rule-files.js'
 const hash = value => createHash('sha256').update(JSON.stringify(value)).digest('hex')
 const failure = (code, message, status = 409) => Object.assign(new Error(message), { code, status })
 const active = row => ['pending', 'running', 'waiting', 'candidate', 'save-failed'].includes(row.status)
-const stageText = row => `Media Desk stage ${row.id} (${row.kind}).\n${row.instructions}\nRead media_desk_read for the stage and current Notes version. Submit the structured candidate using media_desk_submit_result, then finish this turn. Do not poll acceptance within this turn: the Host accepts a candidate only after the native turn succeeds. `
+const stageText = row => row.kind === 'production'
+  ? `Media Desk production ${row.id}. ${row.instructions}\nRead media_desk_read for the bound file and frozen preferences. Save the final title, sources and manuscript directly in that file. Call media_desk_complete with requestId ${row.id}, the saved expectedContent, plan and sources/ruleChecks. Completion accepts the file immediately; subsequent chat failure does not undo it. Do not generate the planned images yourself.`
+  : `Media Desk stage ${row.id} (${row.kind}).\n${row.instructions}\nRead media_desk_read for the stage and current Notes version. Submit the structured candidate using media_desk_submit_result, then finish this turn. Do not poll acceptance within this turn: the Host accepts a candidate only after the native turn succeeds. `
   + (row.kind === 'rules' ? 'Write proposal files directly under stage.ruleDirectory, validate them and submit ruleFiles[{id,sha256}] plus pendingReview[]. Do not edit the source work or activate rules.'
     : 'For this structured stage, submit a candidate without editing its current Notes file.')
 const readonly = messages => messages.some(message => message.source?.kind === 'user'
@@ -26,6 +28,7 @@ export class NativeWork {
     this.store = store
     this.sessions = sessions
     this.agents = new Map()
+    this.claims = new Map()
     this.barriers = new Map()
     this.recoveryPending = new Set()
   }
@@ -33,6 +36,11 @@ export class NativeWork {
   /** Startup records uncertain work without repeating model, image or Wiki effects. */
   async init() {
     const state = await this.store.read()
+    if (state.items.some(row => row.captureStatus === 'pending')) await this.store.mutate('保留中断的摄取', draft => {
+      for (const work of draft.items) if (work.captureStatus === 'pending') {
+        work.captureStatus = 'failed'; work.captureError = 'Ingestion was interrupted; inspect the retained conversation before retrying.'
+      }
+    })
     const interrupted = new Set()
     for (const row of state.nativeRequests ?? []) if (active(row) && row.turn !== undefined) {
       this.recoveryPending.add(row.sessionId)
@@ -71,6 +79,10 @@ export class NativeWork {
 
   /** Register native listeners before a creative Agent can consume input after cold recovery. */
   attach(ctx) {
+    ctx.on('agent/inbox/claimed', ({ agent, message, turn }) => {
+      this.claims.set(agent.id, { requestId: message.source?.rpcId, turn })
+    })
+
     ctx.on('agent/pre-step', async (payload, next) => {
       // Prompt dispatch can inherit a Store write; stage binding must queue independently.
       try { await this.store.owner.track(() => this.prepare(payload)) } catch (error) {
@@ -79,6 +91,7 @@ export class NativeWork {
       return next()
     })
     ctx.on('session/event', (session, event) => {
+      if (event.type === 'turn/end' && this.claims.get(session.id)?.turn === event.data.turn) this.claims.delete(session.id)
       if (event.type !== 'turn/end' && event.type !== 'agent/inbox/spliced') return
       const previous = this.barriers.get(session.id) ?? Promise.resolve()
       const operation = previous.then(() => this.store.owner.track(() => this.observe(session, event)))
@@ -158,7 +171,37 @@ export class NativeWork {
       }, { undoable: false })
       for (const row of interrupted) await this.ctx.mediaDesk.producer?.nativeEnded(row)
     }
-    if (event.type === 'turn/end') await this.finish(session.id, event.data.turn)
+    if (event.type === 'turn/end') {
+      const state = await this.store.read()
+      const captures = state.items.filter(row => row.captureStatus === 'pending' && row.captureRequest?.sessionId === session.id)
+      if (captures.length) {
+        const events = await this.events(session.id)
+        const start = events.findLast(row => row.type === 'turn/start' && row.data.turn === event.data.turn)
+        const requests = new Set(events.filter(row => row.type === 'user/message' && row.seq > start?.seq && row.seq < event.seq).map(row => row.data.source?.rpcId))
+        // The agent may save sources but end the turn without reporting; accept them when every reference reads back.
+        const saved = new Set()
+        for (const work of captures) if (requests.has(work.captureRequest.requestId) && await this.savedSources(work)) saved.add(work.id)
+        await this.store.mutate('摄取任务结束', draft => {
+          for (const work of draft.items) if (work.captureStatus === 'pending' && work.captureRequest?.sessionId === session.id && requests.has(work.captureRequest.requestId)) {
+            if (saved.has(work.id)) { work.captureStatus = 'complete'; delete work.captureError; continue }
+            work.captureStatus = 'failed'
+            work.captureError = 'Source ingestion did not confirm saved sources. Inspect the retained draft and retry.'
+          }
+        })
+      }
+      await this.finish(session.id, event.data.turn)
+    }
+  }
+
+  /** True when the work lists Wiki source files and each one reads back non-empty. */
+  async savedSources(work) {
+    const sources = work.noteMetadata?.sources?.filter(row => row.reference) ?? []
+    if (!sources.length) return false
+    for (const source of sources) {
+      const file = await this.store.sourceFile(work, source.reference).catch(() => null)
+      if (!file?.text.trim()) return false
+    }
+    return true
   }
 
   async recover(agent) {
@@ -214,16 +257,18 @@ export class NativeWork {
       const drafts = Object.fromEntries(Object.entries(work.drafts ?? {}).map(([key, row]) => [key, { aiVersion: row.aiVersion, version: row.textVersion }]))
       return page({ id: work.id, title: work.title, kind: work.kind, status: work.status, content: work.content, production, drafts, url: work.url, source: work.source, tags: work.tags,
         sourceContent: work.sourceContent, materialContent: work.materialContent, sources: work.noteMetadata?.sources,
+        captureStatus: work.captureStatus, captureError: work.captureError, reviewPath: work.reviewPath,
         people: state.people.filter(row => work.personaIds?.includes(row.id)), angles: state.angles.filter(row => work.angleIds?.includes(row.id)),
-        body: work.body, stage })
+        body: work.body, styleId: work.styleId, previousVersion: work.previousVersion, stage })
     }
     if (kind === 'preferences') {
-      const stage = state.nativeRequests?.findLast(row => row.associationId === association.id && active(row))
+      const work = state.items.find(row => row.id === association.workId)
+      const stage = this.currentStage(state, association)
       if (association.workId === null) return page({ voice: state.voice, activeStyleId: state.activeStyleId,
         styles: state.styles.filter(row => !row.sample).map(({ samples, sampleContent, sampleMaterial, ...style }) => style),
         rules: state.skills.filter(row => !row.sample), ruleFileIssues: state.ruleFileIssues, stage: this.currentStage(state, association) })
-      if (stage?.data.preferenceVersions) {
-        const refs = stage.data.preferenceVersions
+      if (stage?.preferenceVersions) {
+        const refs = stage.preferenceVersions
         const load = async reference => {
           if (!reference) return null
           if (reference.presetId) return state.styles.find(row => row.id === reference.presetId)
@@ -234,7 +279,7 @@ export class NativeWork {
         return page({ voice: await load(refs.voice), style: await load(refs.style), rules: await Promise.all(refs.rules.map(load)), stage: this.currentStage(state, association) })
       }
       return page({ voice: state.voice, activeStyleId: state.activeStyleId,
-      styles: state.styles.filter(row => row.id === state.activeStyleId), rules: state.skills.filter(row => !row.sample && ['active', 'exported'].includes(row.status)),
+      styles: state.styles.filter(row => row.id === (work.styleId === undefined ? state.activeStyleId : work.styleId)), rules: state.skills.filter(row => !row.sample && ['active', 'exported'].includes(row.status)),
       stage: this.currentStage(state, association) })
     }
     if (kind === 'materials') return page({ materials: state.items.filter(row => row.materialContent).map(row => ({ id: row.id, title: row.sourceMaterial?.title ?? row.title, source: row.sourceMaterial?.source ?? row.source, materialContent: row.materialContent })), stage: this.currentStage(state, association) })
@@ -243,7 +288,7 @@ export class NativeWork {
   }
 
   currentStage(state, association) {
-    const stage = state.nativeRequests?.findLast(row => row.associationId === association.id && active(row))
+    const stage = state.nativeRequests?.findLast(row => row.associationId === association.id && (active(row) || row.kind === 'production' && row.status === 'interrupted' && state.items.find(work => work.id === row.workId)?.production?.attemptId === row.id))
     if (!stage) return null
     return { id: stage.id, kind: stage.kind, workId: stage.workId, status: stage.status,
       expectedContent: stage.expectedContent, instructions: stage.instructions,
@@ -315,7 +360,7 @@ export class NativeWork {
             const item = state.items.find(row => row.id === operation.id)
             if (!item) throw failure('native/work-missing', 'Work not found', 404)
             if (item.content && !expectedContent[item.id]) throw failure('native/version-required', 'Read and provide the current work content version', 400)
-            if (structured && structured.workId === item.id) throw failure('native/stage-edit-conflict', 'Submit this structured stage through media_desk_submit_result')
+            if (structured && structured.kind !== 'production' && structured.workId === item.id) throw failure('native/stage-edit-conflict', 'Submit this structured stage through media_desk_submit_result')
             if (operation.op === 'revise_production') {
               if (!item.production || (item.production.attemptId ?? null) !== (operation.attemptId ?? null)) throw failure('native/production-conflict', 'Read and provide the current production attempt')
               if (!operation.revision || typeof operation.revision !== 'object' || Array.isArray(operation.revision)) throw failure('native/revision-invalid', 'Provide a production revision object', 400)
@@ -441,9 +486,10 @@ export class NativeWork {
         request.data.learningSource = { id: source.id, title: source.title, current: source.content.snapshot,
           originals: [source.production?.aiVersion, ...Object.values(source.drafts ?? {}).map(row => row.aiVersion)].filter(Boolean) }
       }
+      if (kind === 'production') { request.requestId = request.id; request.data.content = structuredClone(work.content) }
       if (producer) {
         const settings = await this.ctx.mediaDesk.settings.read()
-        await writeFileAtomic(join(this.store.root, 'native-settings', request.id + '.json'), JSON.stringify(settings), { mode: 0o600, dirMode: 0o700 })
+        if (kind !== 'production') await writeFileAtomic(join(this.store.root, 'native-settings', request.id + '.json'), JSON.stringify(settings), { mode: 0o600, dirMode: 0o700 })
         request.data.language = work?.content?.language ?? work?.lang ?? 'zh'
         request.data.materialVersion = work?.content?.snapshot ?? null
         request.data.settings = { imageCount: settings.imageCount, shotCount: settings.shotCount, imageReady: this.ctx.mediaDesk.producer.ready(settings) }
@@ -451,18 +497,20 @@ export class NativeWork {
         request.data.withImages = data.withImages ?? work.production?.withImages ?? settings.generateImages !== false
         request.instructions += request.data.format === 'article'
           ? ' Plan an article written in natural paragraphs.' : ' Plan a spoken script with one sentence per line.'
-        const selectedStyle = state.styles?.find(row => row.id === state.activeStyleId)
+        const selectedStyle = state.styles?.find(row => row.id === (work.styleId === undefined ? state.activeStyleId : work.styleId))
         request.data.preferenceVersions = { voice: state.voice?.content?.snapshot ?? state.voice?.content,
           style: selectedStyle?.content?.snapshot ?? selectedStyle?.content ?? (selectedStyle?.preset ? { presetId: selectedStyle.id } : null),
           rules: state.skills.filter(row => !row.sample && ['active', 'exported'].includes(row.status)).map(row => row.content?.snapshot ?? row.content) }
       }
       request.inputTextHash = hash([{ type: 'text', text: stageText(request) }])
-      await this.store.mutate('受理原生任务', draft => {
+      await this.store.mutate('受理原生任务', async draft => {
         (draft.nativeRequests ??= []).push(request)
         if (producer) {
           const target = draft.items.find(row => row.id === workId)
+          if (target.production && kind === 'production') target.previousVersion = await this.store.notes.saveSnapshot(target.content, target.id, await this.store.notes.readBytes(target.content))
           target.production = { ...(target.production ?? {}), status: 'running', stage: 'brief', attemptId: request.id,
             format: request.data.format, withImages: request.data.withImages, preferenceVersions: request.data.preferenceVersions }
+          if (kind === 'production') for (const key of ['completionKey', 'fileRequestId', 'acceptedSha256']) delete target.production[key]
         }
       }, { undoable: false })
       return { request, reused: false }
@@ -503,6 +551,17 @@ export class NativeWork {
       }, { undoable: false })
       throw error
     }
+  }
+
+  /** Complete this conversation's saved production without waiting for turn success. */
+  async completeFile(exec, args) {
+    const { association, state } = await this.actor(exec, true, false)
+    const request = state.nativeRequests?.find(row => row.id === args.requestId && row.kind === 'production')
+    if (!request || request.associationId !== association.id || association.workId !== null && association.workId !== request.workId) throw failure('native/foreign-stage', 'Production belongs to another conversation', 403)
+    return this.ctx.mediaDesk.skillDesk.commitFile({ ...args, source: 'file' }, () => {
+      exec.signal.throwIfAborted()
+      if (this.sessions.requireAssociation(exec.agent).id !== association.id) throw failure('native/foreign-stage', 'Conversation changed', 403)
+    })
   }
 
   /** Persist a candidate for this actual input/turn; identical duplicates retain their candidate identity. */
@@ -556,7 +615,7 @@ export class NativeWork {
           || Object.keys(row).some(key => !['id', 'status', 'reason'].includes(key)))) throw failure('native/rule-checks-required', 'Check every frozen writing rule exactly once; provide id, pass or not-applicable, and a concrete reason. Fix violations before submitting.', 400)
     }
     if (stage.kind === 'plan') this.ctx.mediaDesk.producer.validatePlan(result, stage.data.settings)
-    const allowed = { article: ['article', 'sources', 'ruleChecks'], style: ['name', 'summary', 'tone', 'sentences', 'opening', 'structure', 'logic', 'story', 'flow', 'words', 'avoid', 'samples'],
+    const allowed = { article: ['article', 'sources', 'ruleChecks'], style: ['name', 'summary', 'tone', 'sentences', 'opening', 'structure', 'logic', 'story', 'flow', 'words', 'avoid', 'samples', 'sources'],
       rules: ['rules', 'ruleFiles', 'pendingReview'], plan: ['title', 'coverText', 'facts', 'outline', 'cover', 'characters', 'images', 'shots', 'sources'] }[stage.kind]
     if (!allowed || Object.keys(result).some(key => !allowed.includes(key))) throw failure('native/result-fields', 'Candidate contains unsupported fields', 400)
     if (result.pendingReview !== undefined && (!Array.isArray(result.pendingReview) || result.pendingReview.length > 24
@@ -591,6 +650,17 @@ export class NativeWork {
     const end = events.find(event => event.type === 'turn/end' && event.data.turn === turn)
     if (!end) return
     for (const stage of stages) {
+      if (stage.kind === 'production') {
+        await this.store.mutate('保留未完成草稿', draft => {
+          const row = draft.nativeRequests.find(row => row.id === stage.id)
+          if (active(row)) { row.status = 'interrupted'; row.error = 'Draft saved; complete the manuscript before accepting production' }
+          const target = draft.items.find(row => row.id === stage.workId)
+          if (target?.production?.attemptId === stage.id && !target.production.completionKey) {
+            target.production.status = 'interrupted'; target.production.error = row.error
+          }
+        }, { undoable: false })
+        continue
+      }
       const input = events.findLast(event => event.type === 'user/message' && event.seq < end.seq && event.data.source?.kind === 'user')
       const matchingInput = input?.data.id === stage.messageId && hash(input.data) === stage.inputFingerprint
       if (end.data.reason.kind !== 'completed' || !matchingInput || !stage.candidateSaved && !stage.candidate) {
@@ -670,7 +740,7 @@ export class NativeWork {
       if (applied.errors.length) throw failure('native/style-invalid', applied.errors[0], 400)
       const row = draft.styles.find(row => row.id === applied.receipts[0].target)
       Object.assign(row, { source: stage.data.source, sourceUrls: stage.data.sourceUrls, sampleMaterial: stage.data.sampleMaterial })
-      draft.activeStyleId = row.id
+      // Saving a style leaves its selection to the user.
     } else if (stage.kind === 'rules') {
       const saved = draft.nativeRequests?.find(row => row.id === stage.id)
       if (saved) saved.pendingReview = result.pendingReview ?? []
@@ -704,8 +774,15 @@ export class NativeWork {
       const resolved = await this.service('sessionController').resolveAgent(sessionId)
       if (all && resolved.error?.code === 'session/not-found') continue
       if (resolved.error) throw resolved.error
-      const owned = stages.some(row => row.sessionId === sessionId && row.turn !== undefined)
-      if ((owned || all) && resolved.agent.status === 'running') { resolved.agent.cancel('user', { keepInbox: true }); if (wait) await resolved.agent.whenIdle() }
+      const requests = new Set(stages.filter(row => row.sessionId === sessionId).map(row => row.requestId))
+      const agent = resolved.agent
+      for (const message of [...agent.inbox.nextTurn, ...agent.inbox.nextStep]) {
+        if (requests.has(message.source?.rpcId)) agent.inbox.remove(message.id)
+      }
+      const claim = this.claims.get(sessionId)
+      const owned = requests.has(claim?.requestId)
+      if ((owned || all) && agent.status === 'running') { agent.cancel('user', { keepInbox: true }); if (wait) await agent.whenIdle() }
+      else if (agent.status === 'running' && !claim) throw failure('native/cancellation-unverified', 'Cannot verify the running input; stop the conversation before restarting production')
     }
   }
 

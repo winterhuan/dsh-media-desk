@@ -5,14 +5,14 @@ import { lstat, mkdir, open, realpath, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { parseDocument, stringify } from 'yaml'
 import { tr } from './i18n.js'
-import { HISTORY_LIMIT, historyDirectory, unusedPath } from './notes-paths.js'
+import { historyDirectory, unusedPath } from './notes-paths.js'
 
 const METADATA = ['title', 'tags', 'source', 'url', 'language', 'noteMetadata']
-const STYLE_TEXT = ['name', 'icon', 'summary', 'tone', 'sentences', 'opening', 'structure', 'logic', 'story', 'flow', 'words', 'avoid', 'samples', 'source', 'sourceUrls']
+const STYLE_TEXT = ['name', 'icon', 'summary', 'tone', 'sentences', 'opening', 'structure', 'logic', 'story', 'flow', 'words', 'avoid', 'samples', 'source', 'sourceUrls', 'sources']
 const RULE_TEXT = ['name', 'rule', 'source', 'evidence', 'scope', 'before', 'after', 'relatedRuleId']
 const MATERIAL_TEXT = ['title', 'body', 'source', 'url', 'createdAt', 'publishedAt', 'collectedAt', 'materialType', 'completeness', 'externalId', 'styleId', 'selectedAuthorSample']
 /** Fields retained with a work's language when selection or undo targets another language. */
-export const LANGUAGE_FIELDS = [...METADATA, 'body', 'content', 'media', 'drafts', 'production', 'sourceContent', 'textHistory', 'languageBasis']
+export const LANGUAGE_FIELDS = [...METADATA, 'body', 'content', 'media', 'drafts', 'production', 'sourceContent', 'textHistory', 'previousVersion', 'languageBasis']
 const fingerprint = bytes => createHash('sha256').update(bytes).digest('hex')
 const failure = (code, message, status = 409) => Object.assign(new Error(message), { code, status })
 
@@ -67,10 +67,11 @@ export class Notes {
         ...state.styles.filter(row => row.sampleContent?.notesRoot === root && !row.preset && !row.sample).map(row => ({ id: `style-samples:${row.id}`, title: `${row.name} · ${tr('作者样文')}`, path: row.sampleContent.relativePath })),
       ].sort((a, b) => a.id.localeCompare(b.id))
       const preferences = [
-        ...state.styles.filter(row => row.content?.notesRoot === root && !row.preset && !row.sample).map(row => ({ id: `style:${row.id}`, title: row.name, path: row.content.relativePath })),
+        ...state.styles.filter(row => row.content?.notesRoot === root && !row.preset && !row.sample).map(row => ({ id: `style:${row.id}`, title: row.name ?? row.id, path: row.content.relativePath })),
         ...state.skills.filter(row => row.content?.notesRoot === root && !row.sample).map(row => ({ id: `rule:${row.id}`, title: row.name ?? row.id, path: row.content.relativePath })),
         ...(state.voice?.content?.notesRoot === root ? [{ id: 'voice', title: tr('个人语气'), path: state.voice.content.relativePath }] : []),
       ].sort((a, b) => a.id.localeCompare(b.id))
+      const reviews = works.filter(row => row.reviewPath?.startsWith('notes/')).map(row => ({ title: row.title, path: row.reviewPath.slice(6) }))
       const media = Object.values(state.mediaReferences ?? {}).filter(row => row.notesRoot === root)
       let bytes = null
       try { bytes = await this.readBytes({ notesRoot: root, relativePath: 'index.md' }) } catch (error) { if (error.code !== 'notes/missing') throw error }
@@ -82,6 +83,7 @@ export class Notes {
       const section = [start, '## Works', '', ...works.map(item => link(item.title, item.content.relativePath)),
         ...(materials.length ? ['', '## Materials', '', ...materials.map(item => link(item.title, item.path))] : []),
         ...(preferences.length ? ['', '## Preferences', '', ...preferences.map(item => link(item.title, item.path))] : []),
+        ...(reviews.length ? ['', '## Reviews', '', ...reviews.map(row => link(row.title, row.path))] : []),
         ...(media.length ? ['', '## Assets', '', ...media.map(item => link(item.workId + ' · ' + item.id, item.relativePath))] : []), end].join('\n')
       const next = opening ? old.slice(0, old.indexOf(start)) + section + old.slice(old.indexOf(end) + end.length)
         : old + (old.endsWith('\n') ? '\n' : '\n\n') + section + '\n'
@@ -230,7 +232,8 @@ export class Notes {
     const value = Object.fromEntries(fields.filter(key => metadata.data[key] !== undefined).map(key => [key, structuredClone(metadata.data[key])]))
     if (kind === 'style') {
       const lists = new Set(['words', 'avoid', 'samples', 'sourceUrls'])
-      if (typeof value.name !== 'string' || fields.some(key => value[key] !== undefined && (lists.has(key)
+      if (value.sources !== undefined && (!Array.isArray(value.sources) || value.sources.length > 24 || value.sources.some(row => !row || ['title', 'reference', 'date', 'limitations'].some(key => typeof row[key] !== 'string')))) throw failure('notes/metadata-invalid', tr('Notes 风格文件缺少有效内容'))
+      if (typeof value.name !== 'string' || fields.some(key => key !== 'sources' && value[key] !== undefined && (lists.has(key)
         ? !Array.isArray(value[key]) || value[key].some(entry => typeof entry !== 'string') : typeof value[key] !== 'string'))) {
         throw failure('notes/metadata-invalid', tr('Notes 风格文件缺少有效内容'))
       }
@@ -374,8 +377,7 @@ export class Notes {
     let previousText
     if (old && old.body !== item.body) {
       if (selected) await this.keepSource(item, old.body)
-      previousText = await this.writeFixed(item, 'work', old.body, { language: old.content.language, revision: old.content.revision })
-      retain(previousText)
+      if (selected) previousText = item.previousVersion ?? await this.writeFixed(item, 'work', old.body, { language: old.content.language, revision: old.content.revision })
     }
     for (const [format, draft] of Object.entries(item.drafts ?? {})) {
       const previous = old?.drafts?.[format]
@@ -410,7 +412,6 @@ export class Notes {
     }
     if (previous?.textVersion?.relativePath !== production?.textVersion?.relativePath) retain(previous?.textVersion)
     if (previous?.aiVersion?.relativePath !== production?.aiVersion?.relativePath) retain(previous?.aiVersion)
-    if (item.textHistory?.length > HISTORY_LIMIT) item.textHistory = item.textHistory.slice(-HISTORY_LIMIT)
   }
 
   async projectHistory(item) {
@@ -524,10 +525,7 @@ export class Notes {
           sha256 = reference.sha256
         } else ({ metadata, body } = this.parse(bytes, reference, item.id))
         if (sha256 !== reference.sha256) {
-          if (reference.snapshot) {
-            item.textHistory ??= []
-            item.textHistory.push(reference.snapshot)
-          }
+          if (reference.snapshot) (item.textHistory ??= []).push(reference.snapshot)
           reference.sha256 = sha256
           reference.revision = Math.max(reference.revision, state.notesRevisions[item.id] ?? 0) + 1
           reference.snapshot = await this.saveSnapshot(reference, item.id, bytes)
@@ -660,7 +658,7 @@ export class Notes {
       const file = await this.prepareManagedRow(previousStyles.get(row.id), row, 'style')
       if (file) files.push(file)
       const old = previousStyles.get(row.id)
-      const sample = row.sampleMaterial ?? (!row.sampleContent && row.samples?.length ? {
+      const sample = row.sampleMaterial ?? (!row.sampleContent && !row.sources?.length && row.samples?.length ? {
         title: `${row.name} · ${tr('作者样文')}`, body: row.samples.join('\n\n'), source: row.source,
         url: row.sourceUrls?.[0], collectedAt: row.createdAt, materialType: 'author-sample', completeness: 'excerpt',
         externalId: row.accountKey, styleId: row.id, selectedAuthorSample: true,

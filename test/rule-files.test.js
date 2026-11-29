@@ -124,12 +124,14 @@ test('停用和删除跨重启保留，删除不被残留文件复活，缺失�
   const again = new Store(data)
   again.notes = notes
   assert.equal((await again.read()).skills.some(row => row.id === rule.id), false)
-  await again.undoLast()
-  assert.equal((await again.read()).skills.find(row => row.id === rule.id).status, 'proposed')
-  await rm(path(rule.id))
+  await assert.rejects(again.undoLast(), { code: 'notes/undo-retired' })
+  const second = { ...rule, id: 'missing_rule' }
+  await save(second)
+  await again.read()
+  await rm(path(second.id))
   const missing = await again.read()
-  assert.equal(missing.skills.find(row => row.id === rule.id).content.status, 'missing')
-  const result = applyOps(missing, [{ op: 'update_skill', id: rule.id, status: 'active' }])
+  assert.equal(missing.skills.find(row => row.id === 'missing_rule').content.status, 'missing')
+  const result = applyOps(missing, [{ op: 'update_skill', id: 'missing_rule', status: 'active' }])
   assert.equal(result.errors.length, 1)
 })
 

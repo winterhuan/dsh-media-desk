@@ -4,7 +4,7 @@ import test from 'node:test'
 import { createServer } from 'node:http'
 import { mkdir, readFile, unlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { nativeRuntime } from './fixtures/native-runtime.js'
+import { legacyRuntime as nativeRuntime } from './fixtures/legacy-runtime.js'
 import { inspectRuntime } from './fixtures/inspector.js'
 import { buildSeed } from '../src/seed.js'
 

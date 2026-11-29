@@ -5,7 +5,7 @@ import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createServer } from 'node:http'
-import { nativeRuntime } from './fixtures/native-runtime.js'
+import { legacyRuntime as nativeRuntime } from './fixtures/legacy-runtime.js'
 import { inspectRuntime } from './fixtures/inspector.js'
 
 const read = { name: 'media_desk_read', arguments: { kind: 'work' } }

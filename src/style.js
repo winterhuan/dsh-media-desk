@@ -8,6 +8,14 @@ export function stylePrompts(text, name) {
   return { system, user: `<material>${text.slice(0, 16000)}</material>` }
 }
 
+/** Source references shared by works and styles; returns undefined for any malformed entry. */
+export function normalizeSources(value) {
+  const http = url => { try { return ['http:', 'https:'].includes(new URL(url).protocol) } catch { return false } }
+  if (!Array.isArray(value) || value.length > 24) return undefined
+  if (!value.every(row => row && ['title', 'reference', 'date', 'limitations'].every(key => typeof row[key] === 'string') && (row.url === undefined || http(row.url)))) return undefined
+  return value.map(({ title, reference, date, limitations, url }) => ({ title, reference, date, limitations, ...(url ? { url } : {}) }))
+}
+
 /** 模型输出不可信：只留这些字段，并限制长度。 */
 export function normalizeStyle(raw, preferredName = '') {
   const text = (value, max) => (typeof value === 'string' ? value.trim().slice(0, max) : '')
@@ -25,6 +33,7 @@ export function normalizeStyle(raw, preferredName = '') {
     words: list(raw?.words, 8, 20),
     avoid: list(raw?.avoid, 5, 40),
     samples: list(raw?.samples, 6, 160),
+    ...(raw?.sources === undefined ? {} : { sources: validSources(raw.sources) }),
   }
 }
 
@@ -59,4 +68,10 @@ export function activeStyle(state) {
 /** Normalize the default draft format for new works. */
 export function draftFormat(value) {
   return value === 'article' ? 'article' : 'script'
+}
+
+function validSources(value) {
+  const sources = normalizeSources(value)
+  if (!sources) throw Object.assign(new Error('Style sources need title, reference, date, limitations and optional http(s) url'), { status: 400 })
+  return sources
 }

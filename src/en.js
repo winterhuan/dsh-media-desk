@@ -88,6 +88,7 @@ export const EN = {
   '重新关联作品文件': 'Relink work file',
   '作品尚未登记 Notes 文件': 'The work has no registered Notes file.',
   'Media Desk · 全局助手': 'Media Desk · Global assistant',
+  '字段 {key} 格式无效': 'Field {key} has an invalid format.',
   'Wiki 目录不可用：{path}。请检查 WIKI_PATH': 'The Wiki directory is unavailable: {path}. Check WIKI_PATH.',
   '会话关联文件无法读取：{path}': 'The Session association file cannot be read: {path}',
   '会话关联文件格式无效：{path}': 'The Session association file is invalid: {path}',

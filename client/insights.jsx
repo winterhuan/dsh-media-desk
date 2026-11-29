@@ -141,7 +141,7 @@ function importCsv() {
         const { ops, errors } = parseCsv(values.csv ?? '')
         const done = count(ops.length, '导入 1 条数据', '导入 {n} 条数据')
         if (ops.length) dispatchOps(ops, { label: done, silent: true })
-        toast(errors.length ? t('导入 {n} 条，第 {rows} 行格式不对', { n: ops.length, rows: errors.slice(0, 5).join(t('、')) }) : done, { error: errors.length > 0, undo: !errors.length && ops.length > 0 })
+        toast(errors.length ? t('导入 {n} 条，第 {rows} 行格式不对', { n: ops.length, rows: errors.slice(0, 5).join(t('、')) }) : done, { error: errors.length > 0 })
       },
     },
   })
@@ -181,7 +181,7 @@ export function InsightsView() {
       <div className="md-board-page">
         <section className="md-tile md-i-hero is-empty">
           <div className="md-hero-copy">
-            <h1 className="md-i-line">{t('发布之后，把数据录进来，')}<br />{t('这里就开始替你复盘。')}</h1>
+            <h1 className="md-i-line">{t('发布之后，把数据录进来，')}<br />{t('需要时主动开始复盘。')}</h1>
             {actions}
           </div>
         </section>
@@ -261,7 +261,7 @@ export function InsightsView() {
           <header className="md-tile-head">
             <h2>{t('给你的建议')}</h2>
             <span className="md-grow" />
-            <button type="button" className="md-pill is-small" onClick={learnSkills}><Icon name="spark" size={13} />{t('重新分析')}</button>
+            <button type="button" className="md-pill is-small" onClick={learnSkills}><Icon name="spark" size={13} />{t('开始复盘')}</button>
           </header>
           <div className="md-i-advice-list">
             {proposed.length ? proposed.slice(0, 4).map(skill => (

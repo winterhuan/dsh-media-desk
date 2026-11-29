@@ -18,6 +18,18 @@ _Avoid_: Personal style, finished draft
 
 _Avoid_: Published post, finished video
 
+**Current manuscript**: The version of a **Work** that the creator is currently editing and using.
+
+_Avoid_: AI original, backup
+
+**AI original**: The fixed manuscript from the first accepted completion of a production, used as the comparison baseline for **Performance review**. Subsequent edits to the **Current manuscript** do not change it.
+
+_Avoid_: Current manuscript, intermediate draft
+
+**Previous manuscript**: The **Current manuscript** retained immediately before regenerating a **Work**, available for explicit restoration.
+
+_Avoid_: Complete edit history, AI original
+
 **Style card**: An editable description of a creator's writing characteristics, derived from selected samples or supplied by the user.
 
 _Avoid_: Knowledge summary, source material

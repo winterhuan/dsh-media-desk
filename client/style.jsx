@@ -85,15 +85,16 @@ function StyleCard({ style, active }) {
         <span className={`md-style-icon tone-${hash(style.id) % 6}`} aria-hidden="true">{styleIcon(style)}</span>
         <div>
           <strong>{style.name}</strong>
-          <small>{active ? t('正在使用') : style.preset ? t(style.category) : style.source ?? t('手动')}</small>
+          <small>{active ? t('默认风格') : style.preset ? t(style.category) : style.source ?? t('手动')}</small>
         </div>
         <span className="md-grow" />
         <IconButton icon="edit" label={t('编辑「{name}」', { name: style.name })} onClick={() => editStyle(style)} />
       </header>
       {style.summary ? <p className="md-style-summary">{style.summary}</p> : null}
+      {style.sources?.length ? <details><summary>{t('样文来源')}</summary>{style.sources.map((source, index) => <p key={index}>{source.title}<br /><small>{source.reference} · {source.date}</small>{source.limitations ? <><br />{source.limitations}</> : null}</p>)}</details> : null}
       {style.samples?.[0] ? <blockquote>{style.samples[0]}</blockquote> : null}
       <footer>
-        <button type="button" className={`md-pill is-small ${active ? '' : 'is-primary'}`} onClick={() => dispatchOps([{ op: 'set_style', id: active ? null : style.id }], { label: t('切换风格'), silent: true })}>{active ? t('不用了') : t('用这个写')}</button>
+        <button type="button" className={`md-pill is-small ${active ? '' : 'is-primary'}`} onClick={() => dispatchOps([{ op: 'set_style', id: active ? null : style.id }], { label: t('切换风格'), silent: true })}>{active ? t('取消默认') : t('设为默认风格')}</button>
       </footer>
     </article>
   )

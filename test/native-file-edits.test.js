@@ -117,7 +117,7 @@ test('原生 Agent 直接编辑文件并修复格式，工作台刷新版本、�
   assert.equal(current.body, 'Written directly by the Agent.')
   assert.equal(current.title, 'A directly edited title')
   assert.ok(current.content.revision > original.content.revision)
-  assert.ok(current.textHistory.some(row => row.sha256 === original.content.sha256))
+  assert.equal(current.textHistory?.some(row => row.sha256 === original.content.sha256) ?? false, false)
   const saved = JSON.parse(await readFile(join(runtime.home, 'media-desk', 'state.json'), 'utf8'))
   assert.deepEqual(saved.receipts, baseline.receipts)
   assert.deepEqual(saved.notesUndo, baseline.notesUndo)

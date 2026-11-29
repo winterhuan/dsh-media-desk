@@ -26,7 +26,7 @@ test('错用关联编号仍拒绝越权，同时提供当前作品与可执行�
 })
 
 test('真实原生轮次收到策划纠错后以同一阶段重试并成功验收', { timeout: 180000 }, async t => {
-  const { nativeRuntime } = await import('./fixtures/native-runtime.js')
+  const { legacyRuntime: nativeRuntime } = await import('./fixtures/legacy-runtime.js')
   const plan = { title: 'Title', coverText: 'Cover', cover: 'Paper', facts: [], outline: [], images: [], shots: [], sources: [] }
   const submit = result => ({ name: 'media_desk_submit_result', arguments: { stageId: '$stageId', result: JSON.stringify(result) } })
   const runtime = await nativeRuntime(t, { recipes: {

@@ -6,7 +6,7 @@ import { createHash } from 'node:crypto'
 import { Notes } from '../src/notes.js'
 import { NativeWork } from '../src/native-work.js'
 import { ruleLearningInstructions } from '../src/learn.js'
-import { nativeRuntime } from './fixtures/native-runtime.js'
+import { legacyRuntime as nativeRuntime } from './fixtures/legacy-runtime.js'
 
 const readWork = { name: 'media_desk_read', arguments: { kind: 'work' } }
 const readPreferences = { name: 'media_desk_read', arguments: { kind: 'preferences', limit: 20000 } }

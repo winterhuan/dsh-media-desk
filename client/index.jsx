@@ -4,7 +4,7 @@ import { createPortal } from 'react-dom'
 import { HomeView } from './canvas.jsx'
 import { ChatDock, NativeConversation } from './chat.jsx'
 import { ContentView } from './content.jsx'
-import { captureFiles, captureUrl, dispatchOps, loadDesk, watchDesk, setDesk, undo, useDesk } from './desk.js'
+import { captureFiles, captureUrl, dispatchOps, loadDesk, watchDesk, setDesk, useDesk } from './desk.js'
 import { InsightsView } from './insights.jsx'
 import { StyleView } from './style.jsx'
 import { ScheduleView } from './schedule.jsx'
@@ -131,7 +131,6 @@ function Desk({ openSession, retainSession, SessionProvider, renderSlot, initial
   const error = useDesk(s => s.error)
   const view = useDesk(s => s.view)
   const dockOpen = useDesk(s => s.dockOpen)
-  const canUndo = useDesk(s => s.canUndo)
   const rootRef = React.useRef(null)
   const [width, setWidth] = React.useState(1600)
   const narrow = width < 1020
@@ -148,17 +147,7 @@ function Desk({ openSession, retainSession, SessionProvider, renderSlot, initial
     observer.observe(el)
     return () => observer.disconnect()
   }, [])
-  React.useEffect(() => {
-    const onKey = (event) => {
-      const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(event.target.tagName) || event.target.isContentEditable
-      if ((event.metaKey || event.ctrlKey) && event.key === 'z' && !event.shiftKey && !typing && canUndo) {
-        event.preventDefault()
-        undo()
-      }
-    }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [canUndo])
+
 
   // 工作区有自己的对话栏
   const focused = useDesk(s => Boolean(s.focusId))
@@ -177,7 +166,6 @@ function Desk({ openSession, retainSession, SessionProvider, renderSlot, initial
           </nav>
           <span style={{ flex: 1 }} />
           {ready ? <SampleBadge /> : null}
-          {canUndo ? <IconButton icon="undo" label={t('撤销上一步')} onClick={() => undo()} /> : null}
           {ready ? <IconButton icon="save" label={t('恢复保存与迁移')} onClick={() => setDesk({ notesRecovery: true })} /> : null}
           {ready ? <NativeSessionButton openSession={openSession} /> : null}
           {ready ? <UpdateBadge /> : null}

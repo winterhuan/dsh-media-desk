@@ -57,6 +57,6 @@ data:
 ---
 ```
 
-保存后执行 `media-desk validate --file <绝对路径>`，再执行 `media-desk read --kind preferences` 核对待审提案与 ruleFileIssues。插件打开或点击“写作规则 → 刷新”会登记有效提案；在“风格 → 写作规则”审阅启用。没有运行插件时保存仍可完成，下一次插件读取时接续登记。复盘记录 `preferences/reviews/<作品 ID>.md` 是普通 Markdown，由文件工具读写，CLI 不解析为规则。
+保存后执行 `media-desk validate --file <绝对路径>`，再执行 `media-desk read --kind preferences` 核对待审提案与 ruleFileIssues。插件打开或点击“写作规则 → 刷新”会登记有效提案；在“风格 → 写作规则”审阅启用。没有运行插件时保存仍可完成，下一次插件读取时接续登记。复盘记录 `reviews/<作品 ID>.md` 是普通 Markdown，由文件工具读写，CLI 不解析为规则。
 
-插件的制作、登记、媒体接受和历史恢复由[执行适配](plugin-adapter.md)管理。该层保留现有兼容能力；业务流程不按其执行环境分叉。完整的文件驱动接续还需要这些业务数据的文件协议，当前不能宣称已完成。
+插件的制作、登记、媒体接受和历史恢复由[执行适配](plugin-adapter.md)管理。稿件完成使用保存文件的实际指纹验收；对话末尾失败不会撤回已接受文件。旧阶段候选仅用于恢复已有任务。

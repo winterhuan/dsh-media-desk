@@ -1,8 +1,7 @@
-/** Bounded history keeps current text, active candidates, recent inverses and observed editor conflicts. */
+/** Retained manuscript versions and unresolved saves survive history cleanup. */
 import { readdir, readFile, rename, rm, unlink } from 'node:fs/promises'
 import { join } from 'node:path'
 import { createHash } from 'node:crypto'
-import { HISTORY_LIMIT } from './notes-paths.js'
 import { readUndoChanges } from './notes-undo.js'
 
 const key = reference => join(reference.notesRoot, reference.relativePath)
@@ -30,7 +29,10 @@ export async function requiredHistory(store) {
   const accepted = new Set(state.receipts?.map(receipt => receipt.id))
   for (const record of store.writes.records) {
     if (!accepted.has(record.id) && record.status !== 'accepted' || record.observedConflicts?.length) references(record, keep)
-    else for (const file of record.files) references([file.candidate, file.beforeSnapshot, file.displacements, file.displaced], keep)
+    else {
+      references(record.resolutions, keep)
+      for (const file of record.files) references([file.candidate, file.beforeSnapshot, file.displacements, file.displaced], keep)
+    }
   }
   return keep
 }
@@ -41,13 +43,31 @@ export async function requiredHistory(store) {
  * @returns {Promise<void>} Rejects on incomplete cleanup; accepted receipts remain durable.
  */
 export async function pruneNotesHistory(store) {
+  if (!store.state.items.some(row => row.content)) return
   await store.writes.inspect()
   const expired = references(store.state)
-  const next = structuredClone(store.state)
-  for (const item of next.items) for (const version of [item, ...Object.values(item.otherLang ?? {})]) {
-    if (version.textHistory) version.textHistory = version.textHistory.slice(-HISTORY_LIMIT)
+  if (!store.state.historyPolicy) {
+    const backup = await store.migration.backup()
+    await store.persist({ ...store.state, historyPolicy: { version: 1, backupId: backup.id } })
   }
-  if (next.notesUndo) next.notesUndo = next.notesUndo.slice(-HISTORY_LIMIT)
+  const next = structuredClone(store.state)
+  const pendingUndos = new Set(store.writes.records.filter(row => row.undoOf && !next.receipts?.some(receipt => receipt.id === row.id) && row.status !== 'rejected').map(row => row.undoOf))
+  next.notesUndo = (next.notesUndo ?? []).filter(row => pendingUndos.has(row.id))
+  const withoutHistory = structuredClone(next)
+  for (const item of withoutHistory.items) for (const version of [item, ...Object.values(item.otherLang ?? {})]) delete version.textHistory
+  const activeRequests = [next.nativeRequests?.filter(row => !['accepted', 'rejected', 'failed', 'cancelled', 'superseded'].includes(row.status)), next.skillRequests?.filter(row => row.status === 'prepared')]
+  const protectedRefs = references([withoutHistory.items, next.styles, next.skills, next.voice, next.notesUndo, activeRequests])
+  const evidence = JSON.stringify([next.skills, next.styles, activeRequests, next.reviews])
+  for (const item of next.items) for (const version of [item, ...Object.values(item.otherLang ?? {})]) {
+    const retained = []
+    for (const reference of version.textHistory ?? []) {
+      if (protectedRefs.has(key(reference)) || evidence.includes(reference.sha256) || evidence.includes(reference.relativePath)) { retained.push(reference); continue }
+      try {
+        if (hash(await store.notes.readBytes(reference)) !== reference.sha256) retained.push(reference)
+      } catch { retained.push(reference) }
+    }
+    if (version.textHistory) version.textHistory = retained
+  }
   if (JSON.stringify(next) !== JSON.stringify(store.state)) await store.persist(next)
 
   const accepted = new Set(store.state.receipts?.map(receipt => receipt.id))
@@ -55,9 +75,9 @@ export async function pruneNotesHistory(store) {
   const counts = new Map()
   for (const record of [...store.writes.records].reverse().sort((a, b) => b.createdAt.localeCompare(a.createdAt))) {
     const done = accepted.has(record.id) || record.status === 'accepted'
-    if (!done || record.observedConflicts?.length) { retained.add(record); continue }
+    if (!done || record.observedConflicts?.length || Object.keys(record.resolutions ?? {}).length) { retained.add(record); continue }
     const subjects = record.files.map(file => `${file.after.notesRoot}:${file.subjectId ?? file.workId}:${file.language ?? file.kind}`)
-    if (subjects.some(subject => (counts.get(subject) ?? 0) < (record.files.every(file => file.kind === 'index') ? 1 : HISTORY_LIMIT))) {
+    if (subjects.some(subject => (counts.get(subject) ?? 0) < 1)) {
       retained.add(record)
       for (const subject of subjects) counts.set(subject, (counts.get(subject) ?? 0) + 1)
     }
@@ -87,8 +107,21 @@ export async function pruneNotesHistory(store) {
   for (const record of retained) if (accepted.has(record.id) || record.status === 'accepted') {
     for (const file of record.files) references(file.publication, expired)
   }
+  const cited = new Set()
+  async function inspect(directory) {
+    for (const entry of await readdir(directory, { withFileTypes: true })) {
+      if (entry.name.startsWith('.') || entry.name === 'history') continue
+      const path = join(directory, entry.name)
+      if (entry.isDirectory()) await inspect(path)
+      else if (entry.isFile() && entry.name.endsWith('.md')) {
+        const text = await readFile(path, 'utf8')
+        for (const [candidate, reference] of expired) if (text.includes(reference.relativePath) || text.includes(reference.sha256)) cited.add(candidate)
+      }
+    }
+  }
+  if ([...expired.keys()].some(path => !keep.has(path))) for (const root of new Set([...store.notes.roots].map(root => store.notes.wikiRoot && root.startsWith(store.notes.wikiRoot + '/') ? store.notes.wikiRoot : root))) await inspect(root)
   for (const [path, reference] of expired) {
-    if (keep.has(path)) continue
+    if (keep.has(path) || cited.has(path)) continue
     let bytes
     try { bytes = await store.notes.readBytes(reference) }
     catch (error) { if (error.code === 'notes/missing') continue; throw error }

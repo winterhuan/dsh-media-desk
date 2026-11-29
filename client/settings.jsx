@@ -113,10 +113,7 @@ export function SettingsDialog() {
           </div>
           <small>{t('每次成稿前还可以单独改。')}</small>
         </div>
-        <div className="md-field-row">
-          <label className="md-field"><span>{t('配图数量')}</span><input type="number" min="0" max="4" value={form.imageCount} onChange={e => set('imageCount', e.target.value)} /></label>
-          <label className="md-field"><span>{t('分镜格数')}</span><input type="number" min="0" max="12" value={form.shotCount} onChange={e => set('shotCount', e.target.value)} /></label>
-        </div>
+        <p className="md-note">{t('图片与分镜数量按本作品需要规划，可在对话中指定。')}</p>
         <button type="button" className="md-advanced" aria-expanded={advanced} onClick={() => setAdvanced(!advanced)}><Icon name={advanced ? 'chevD' : 'chevR'} size={12} />{t('高级')}</button>
         {advanced ? (
           <>

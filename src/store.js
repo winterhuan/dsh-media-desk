@@ -1,75 +1,23 @@
 // 持久化：$DSH_HOME/media-desk/state.json。桌面端和 Web 端读同一份数据。
 // Host 持有数据与 Notes 目录的协作写锁；正文每次读取都核对实际字节。
-import { mkdir, open, readFile, stat, unlink } from 'node:fs/promises'
+import { mkdir, open, readFile, realpath, stat, unlink } from 'node:fs/promises'
 import { readFileSync, renameSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { join, relative, resolve } from 'node:path'
 import { createHash, randomUUID } from 'node:crypto'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { setTimeout as delay } from 'node:timers/promises'
 import { buildSeed, localizeSamples, migrateState, sampleText } from './seed.js'
 import { NotesWrites } from './notes-writes.js'
-import { applyStateChanges, reverseStateChanges } from './state-changes.js'
-import { undoText } from './undo-text.js'
-import { readUndoChanges, undoValue } from './notes-undo.js'
+import { applyStateChanges } from './state-changes.js'
 import { NotesMigration } from './notes-migration.js'
-import { LANGUAGE_FIELDS } from './notes.js'
 import { tr } from './i18n.js'
-import { HISTORY_LIMIT, unusedPath } from './notes-paths.js'
+import { unusedPath } from './notes-paths.js'
 import { pruneNotesHistory } from './notes-history.js'
 import { discoverRuleFiles } from './rule-files.js'
 
-const MAX_UNDO = 30
 const fingerprint = bytes => createHash('sha256').update(bytes).digest('hex')
-
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b)
-const isObject = value => value !== null && typeof value === 'object' && !Array.isArray(value)
-const keyed = list => list.every(row => isObject(row) && typeof row.id === 'string')
-
-function revertList(before, after, current) {
-  const was = new Map(before.map(row => [row.id, row]))
-  const now = new Map(after.map(row => [row.id, row]))
-  // 这一步新增的行撤掉，两边都有的行逐字段撤回，其余（之后才加的）原样保留
-  const result = current
-    .filter(row => !(now.has(row.id) && !was.has(row.id)))
-    .map(row => (was.has(row.id) && now.has(row.id) ? revertChange(was.get(row.id), now.get(row.id), row) : row))
-  // 这一步删掉的行放回原来的位置
-  const present = new Set(result.map(row => row.id))
-  before.forEach((row, index) => {
-    if (now.has(row.id) || present.has(row.id)) return
-    result.splice(Math.min(index, result.length), 0, structuredClone(row))
-    present.add(row.id)
-  })
-  return result
-}
-
-/**
- * 三方合并式撤销：只撤回这一步改过、之后又没被别的操作改动的部分。
- * 撤销「切换风格」不会抹掉之后生成的成稿；撤销「对话改标题」不会把之后画好的图退回去。
- * @param {*} before - 这一步之前的值。
- * @param {*} after - 这一步之后的值。
- * @param {*} current - 现在的值。
- * @returns {*} 撤销后的值。
- */
-export function revertChange(before, after, current) {
-  if (same(before, after)) return current
-  if (same(current, after)) return before === undefined ? undefined : structuredClone(before)
-  if (isObject(before) && isObject(after) && isObject(current)) {
-    const result = { ...current }
-    for (const key of new Set([...Object.keys(before), ...Object.keys(after)])) {
-      const value = revertChange(before[key], after[key], current[key])
-      if (value === undefined) delete result[key]
-      else result[key] = value
-    }
-    return result
-  }
-  if (Array.isArray(before) && Array.isArray(after) && Array.isArray(current)) {
-    if (keyed(before) && keyed(after) && keyed(current) && (before.length || after.length)) return revertList(before, after, current)
-    if (before.length === after.length && after.length === current.length) return current.map((row, index) => revertChange(before[index], after[index], row))
-  }
-  // 之后又被改过且无法逐项合并时，保留现在的值
-  return current
-}
 
 export function dshHome(env = process.env) {
   return env.DSH_HOME || join(homedir(), '.dsh')
@@ -83,7 +31,6 @@ export class Store {
     this.state = null
     this.diskHash = null
     this.mtimeMs = 0
-    this.undo = []
     this.queue = Promise.resolve()
     this.owner = owner
     this.editContext = owner?.context ?? new AsyncLocalStorage()
@@ -150,9 +97,8 @@ export class Store {
     return this.noteWrites
   }
 
-  get undoEntries() { return this.notes ? this.state?.notesUndo ?? [] : this.undo }
-  get undoId() { return this.undoEntries.at(-1)?.id ?? null }
-  get canUndo() { return this.undoEntries.length > 0 }
+  get undoId() { return null }
+  get canUndo() { return false }
   get migration() { return this.notesMigration ??= new NotesMigration(this) }
 
   get activeDraft() {
@@ -187,6 +133,12 @@ export class Store {
         }
       })
       this.state = next
+      if (next.historyPolicy && next.items.some(row => row.textHistory?.length)) {
+        try {
+          await pruneNotesHistory(this)
+          for (const item of projected.items) item.textHistory = structuredClone(this.state.items.find(row => row.id === item.id)?.textHistory ?? [])
+        } catch (error) { this.onCleanupError?.(error) }
+      }
     }
     return projected
   }
@@ -231,12 +183,12 @@ export class Store {
   }
 
   /**
-   * @param {string} label - 显示在撤销入口上的说明。
+   * @param {string} label - 保存记录的说明。
    * @param {(state: object) => any} mutate - 就地修改状态。
    * @param {{undoable?: boolean, expectedContent?: object, resultKey?: string, payloadHash?: string, validateAcceptance?: Function}} [options] - Optional content versions reject stale edits; a result identity returns its receipt on retry. A synchronous validator runs immediately before receipt replacement; its saved candidate requires revalidation after restart.
    * @returns {Promise<any>} mutate 的返回值。
    */
-  mutate(label, mutate, { undoable = true, expectedContent = {}, resultKey, payloadHash, validateAcceptance } = {}) {
+  mutate(label, mutate, { undoable = false, expectedContent = {}, resultKey, payloadHash, validateAcceptance } = {}) {
     return this.run(async () => {
       await this.refresh()
       const draft = await this.hydrated()
@@ -257,120 +209,91 @@ export class Store {
       }
       this.notes?.assertExpected(draft, expectedContent)
       const previous = structuredClone(draft)
-      const before = undoable && !this.notes ? JSON.stringify(draft) : null
       const scope = { ...this.editContext.getStore(), store: this, draft }
       let result
       try { result = await this.editContext.run(scope, () => mutate(draft)) } finally {
         scope.draft = undefined
         scope.active = false
       }
-      const acceptance = await this.commitEdit(previous, draft, { resultKey, payloadHash, label, result, validateAcceptance, undoable, expectedContent })
-      if (undoable && !this.notes) {
-        const after = JSON.stringify(draft)
-        // 什么都没改的操作不占撤销位，免得用户点撤销却没反应
-        if (after !== before) {
-          this.undo.push({ label, before, after })
-          if (this.undo.length > MAX_UNDO) this.undo.shift()
-        }
-      }
+      const acceptance = await this.commitEdit(previous, draft, { resultKey, payloadHash, label, result, validateAcceptance, expectedContent })
       return resultKey !== undefined ? { ...result, acceptance } : result
     })
   }
 
-  undoLast(id) {
-    return this.run(async () => {
-      await this.refresh()
-      const previous = await this.hydrated()
-      if (this.notes) {
-        if (id !== undefined && (typeof id !== 'string' || !id)) throw Object.assign(new Error(tr('撤销身份无效，请重新读取撤销记录')), { code: 'notes/undo-invalid', status: 400 })
-        const undoId = id ?? this.undoId
-        const accepted = this.state.receipts?.find(receipt => receipt.undoOf === undoId)
-        if (accepted) return accepted.outcome.label
-        const entry = id === undefined ? this.undoEntries.at(-1) : this.undoEntries.find(entry => entry.id === id)
-        if (!entry) {
-          if (id !== undefined) throw Object.assign(new Error(tr('此编辑的撤销记录不可用，请核对当前作品')), { code: 'notes/undo-not-found', status: 404 })
-          return null
-        }
-        const resultKey = 'undo:' + entry.id + ':' + fingerprint(JSON.stringify(this.notes.durable(previous)))
-        const pending = this.writes.records.find(record => record.resultKey === resultKey)
-        if (pending) { await this.resumeSaved(pending); return entry.label }
-        const languages = { ...entry.languages, ...Object.fromEntries(entry.files.map(file => [file.workId, file.primary.language])) }
-        const durable = this.notes.durable(previous)
-        const changes = (await readUndoChanges(entry, this.filesDir)).map(change => {
-          const id = change.path[0] === 'items' && change.path[1]?.id
-          const language = languages[id]
-          const current = previous.items.find(item => item.id === id)
-          if (language && current?.content && current.content.language !== language && LANGUAGE_FIELDS.includes(change.path[2])) {
-            return { ...change, path: [...change.path.slice(0, 2), 'otherLang', language, ...change.path.slice(2)] }
-          }
-          return change
-        })
-        for (const change of changes) {
-          if (change.path[0] !== 'items' || !['body', 'text', 'article'].includes(change.path.at(-1))) continue
-          let current = previous
-          for (const part of change.path) current = typeof part === 'string' ? current?.[part] : current?.find(row => row.id === part.id)
-          if (typeof current !== 'string' || typeof change.before.value !== 'string' || typeof change.after.value !== 'string') continue
-          change.before.value = undoText(change.before.value, change.after.value, current)
-          change.after.value = current
-        }
-        let draft = await this.notes.hydrate(reverseStateChanges(durable, changes, undoValue))
-        const migrated = changes.filter(change => change.path[0] === 'items' && change.path.length > 2 && entry.languages?.[change.path[1]?.id]
-          && previous.items.find(item => item.id === change.path[1].id)?.content)
-        draft = reverseStateChanges(draft, migrated, undoValue)
-        const files = []
-        for (const [id, language] of Object.entries(entry.languages ?? {})) {
-          const target = draft.items.find(item => item.id === id)
-          if (!target?.content || target.content.language === language) continue
-          const variant = target.otherLang[language]
-          files.push(...await this.notes.prepareLanguage(previous, draft, id, language, { metadata: variant.noteMetadata, body: variant.body }))
-        }
-        for (const file of entry.files) {
-          const work = previous.items.find(item => item.id === file.workId)
-          const target = draft.items.find(item => item.id === file.workId)
-          if (!work || !target) continue
-          const current = await this.notes.readLanguage(work, file.primary.language, previous.notesRevisions)
-          if (current.content.status !== 'ready') throw Object.assign(new Error(current.content.error), { code: current.content.code, status: 409 })
-          if (current.content.notesRoot !== file.primary.notesRoot || current.content.relativePath !== file.primary.relativePath) {
-            throw Object.assign(new Error(tr('编辑所属语言或文件关联已变化，请恢复关联后撤销')), { code: 'notes/undo-conflict', status: 409 })
-          }
-          const before = await this.notes.readSnapshot(file.before, file.workId, file.primary.language)
-          const after = await this.notes.readSnapshot(file.after, file.workId, file.primary.language)
-          const inverse = { metadata: revertChange(before.metadata, after.metadata, current.noteMetadata), body: undoText(before.body, after.body, current.body) }
-          if (target.content.language === file.primary.language) {
-            this.notes.project(target, inverse.metadata, inverse.body)
-            await this.notes.projectHistory(target)
-          } else files.push(...await this.notes.prepareLanguage(previous, draft, file.workId, file.primary.language, inverse))
-        }
-        files.push(...await this.notes.prepare(previous, draft))
-        await this.commitFiles(previous, draft, files, { label: entry.label, result: { label: entry.label }, resultKey, payloadHash: fingerprint(entry.id), undoOf: entry.id })
-        return entry.label
-      }
-      const entry = this.undo.at(-1)
-      if (!entry) return null
-      const before = JSON.parse(entry.before)
-      const after = JSON.parse(entry.after)
-      const draft = revertChange(before, after, previous)
-      await this.commitEdit(previous, draft, { label: entry.label, result: null })
-      this.undo.pop()
-      return entry.label
+  undoLast() {
+    return Promise.reject(Object.assign(new Error('Global undo is no longer supported; restore a retained manuscript or edit the workflow state directly'), { code: 'notes/undo-retired', status: 410 }))
+  }
+
+  /** Read one source selected from a work, confined to its bound Wiki. */
+  async sourceFile(work, reference) {
+    if (!work?.content || typeof reference !== 'string') throw Object.assign(new Error('Source has no saved Wiki path'), { status: 400 })
+    const root = await realpath(work.content.wikiRoot)
+    // Older works stored an absolute path followed by prose; the leading Markdown path is the readable source.
+    const target = /^[^；;，,\s]+?\.md(?=$|[；;，,\s])/.exec(reference.trim())?.[0] ?? reference
+    const path = await realpath(resolve(root, target)).catch(error => {
+      if (error.code === 'ENOENT') throw Object.assign(new Error('Source file not found in the bound Wiki'), { status: 404 })
+      throw error
     })
+    const rel = relative(root, path)
+    if (!rel || rel.startsWith('..') || !rel.endsWith('.md')) throw Object.assign(new Error('Source must be a Markdown file inside the bound Wiki'), { status: 400 })
+    const info = await stat(path)
+    if (!info.isFile() || info.size > 4000000) throw Object.assign(new Error('Source is not a readable Markdown file'), { status: 400 })
+    return { path: rel, text: await readFile(path, 'utf8') }
+  }
+
+  /** Read or restore a retained manuscript without changing its media, schedule or fixed original. */
+  async manuscript({ id, version, restore = false, expectedContent }) {
+    if (!['original', 'previous'].includes(version)) throw Object.assign(new Error('Choose original or previous'), { status: 400 })
+    const state = await this.read()
+    const work = state.items.find(row => row.id === id)
+    const reference = version === 'original' ? work?.production?.aiVersion : work?.previousVersion
+    if (!reference) throw Object.assign(new Error('Retained manuscript not found'), { status: 404 })
+    const body = await this.notes.readFixed(reference, id)
+    if (!restore) return { body, reference }
+    if (!expectedContent) throw Object.assign(new Error('Read the current manuscript before restoring'), { status: 409 })
+    return this.mutate('恢复正文', draft => {
+      const target = draft.items.find(row => row.id === id)
+      if (target.production?.status === 'running') throw Object.assign(new Error('Stop production before restoring'), { status: 409 })
+      const selected = version === 'original' ? target.production?.aiVersion : target.previousVersion
+      if (!same(selected, reference)) throw Object.assign(new Error('Retained manuscript changed'), { status: 409 })
+      target.body = body
+      return { restored: true, state: draft }
+    }, { expectedContent: { [id]: expectedContent }, validateAcceptance: () => {
+      if (fingerprint(this.notes.readBytesSync(reference)) !== reference.sha256) throw Object.assign(new Error('Retained manuscript changed'), { status: 409 })
+    } })
   }
 
   async commitEdit(previous, draft, { resultKey, payloadHash, label, result, validateAcceptance, undoable = false, undoOf, expectedContent }) {
     if (!this.notes) { await this.persist(draft, validateAcceptance); return null }
+    for (const work of draft.items) {
+      const old = previous.items.find(row => row.id === work.id)
+      if (work.captureStatus === 'complete' && old?.captureStatus !== 'complete') {
+        const sources = work.noteMetadata?.sources?.filter(row => row.reference) ?? []
+        if (!sources.length) throw Object.assign(new Error('Save source files and references before marking ingestion complete'), { status: 409 })
+        for (const source of sources) if (!(await this.sourceFile(work, source.reference)).text.trim()) throw Object.assign(new Error('Source file is empty'), { status: 409 })
+      }
+      if (work.reviewPath && work.reviewPath !== old?.reviewPath) await this.sourceFile(work, work.reviewPath)
+    }
+    const { nativeRequests: beforeRequests, ...beforeState } = previous
+    const { nativeRequests: afterRequests, ...afterState } = draft
+    if (!resultKey && !validateAcceptance && !undoOf && !Object.keys(expectedContent ?? {}).length
+      && !same(beforeRequests, afterRequests) && same(beforeState, afterState)) {
+      await this.persist(this.notes.durable(draft))
+      return null
+    }
     const files = await this.notes.prepare(previous, draft)
     return this.commitFiles(previous, draft, files, { resultKey, payloadHash, label, result, validateAcceptance, undoable, undoOf, expectedContent })
   }
 
   async commitFiles(previous, draft, files, { resultKey, payloadHash, label, result, validateAcceptance, undoable = false, undoOf, expectedContent }) {
     const { state, ...outcome } = result === draft ? {} : result && typeof result === 'object' && !Array.isArray(result) ? result : { value: result }
-    const record = await this.writes.prepare(previous, draft, files, { resultKey, payloadHash, label, outcome, requiresValidation: Boolean(validateAcceptance), undoable, undoOf, expectedContent })
+    const record = await this.writes.prepare(previous, draft, files, { resultKey, payloadHash, label, outcome, requiresValidation: Boolean(validateAcceptance), undoOf, expectedContent })
     try {
       await this.writes.publish(record)
       const receipt = await this.acceptSaved(record, validateAcceptance)
       await this.notes.syncIndex(draft)
       await this.syncDerivedSkill?.(draft)
-      if (this.owner) {
+      if (this.owner && this.state.historyPolicy) {
         // A fresh ownership scope queues cleanup after the enclosing native dispatch has finished.
         this.owner.track(() => this.run(() => pruneNotesHistory(this))).catch(error => this.onCleanupError?.(error))
       } else {
@@ -507,7 +430,7 @@ export class Store {
       if (!next.notesUndo?.some(entry => entry.id === record.undoOf)) throw Object.assign(new Error(tr('此编辑的撤销记录不可用，请核对当前作品')), { code: 'notes/undo-conflict', status: 409 })
       next.notesUndo = next.notesUndo.filter(entry => entry.id !== record.undoOf)
     }
-    if (record.undoEntry && !next.notesUndo?.some(entry => entry.id === record.undoEntry.id)) next.notesUndo = [...(next.notesUndo ?? []), record.undoEntry].slice(-HISTORY_LIMIT)
+    // Legacy inverse records remain available only while an unfinished undo references them.
     await this.persist(next, () => {
       this.writes.validateSync(record)
       const validation = validateAcceptance?.()

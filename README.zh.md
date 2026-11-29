@@ -38,7 +38,7 @@ dsh --profile media-desk-dev --port 0 --no-open
 <a id="shared-skill"></a>
 ### 共用 Media Desk skill
 
-[Media Desk skill](skills/media-desk/SKILL.md)围绕同一作品组织材料收集、研究、策划、成稿、改稿、图片、排期和复盘。插件阶段指令加载其业务参考。Agent 直接编辑内容文件，创作流程不按执行环境分叉。
+[Media Desk skill](skills/media-desk/SKILL.md)围绕同一作品组织材料收集、研究、策划、成稿、改稿、图片、排期和复盘。同一 Agent 按任务加载业务参考、llm-wiki 和选定写作技能，连续完成研究、写作和所需媒体。Agent 直接编辑内容文件，创作流程不按执行环境分叉。
 
 同一个 npm 包提供 `media-desk` CLI。`read` 返回登记信息和当前文件字节；`validate` 校验身份、格式及可选的预期指纹。两者都不写正文、快照、索引或回执。Agent 修复文件后再次校验。在包目录中先运行：
 
@@ -58,7 +58,7 @@ Media Desk 提供封面、配图与分镜要求并登记返回文件。插件后
 <a id="native-conversations"></a>
 ### 原生会话
 
-内嵌助手显示 DSH 普通会话，提供原生输入、模型选择、工具历史、问答和批准。**全局原生会话**与**原生会话**入口会在工作区打开同一个 Session。新作品 Session 使用作品标题；全局 Session 使用独立的助手标题。开始新对话会停止活动工作，保留已结算的脚本与媒体。原生重命名会保留。关闭工作台或重启 DSH 后仍保留关联的 Session，可以从工作台或原生工作区树重新打开。
+“工作台助手”处理全局查询、风格与复盘，“作品助手 · 标题”处理绑定作品；两者共享 Wiki 文件，各自保留对话。内嵌助手显示 DSH 普通会话，提供原生输入、模型选择、工具历史、问答和批准。**全局原生会话**与**原生会话**入口会在工作区打开同一个 Session。新作品 Session 使用作品标题；全局 Session 使用独立的助手标题。开始新对话会停止活动工作，保留已结算的脚本与媒体。原生重命名会保留。关闭工作台或重启 DSH 后仍保留关联的 Session，可以从工作台或原生工作区树重新打开。
 
 新关联使用现有的 `WIKI_PATH` 目录，未设置时使用 `~/wiki`。Host 配置 `wikiPath` 覆盖该选择。Wiki 同时确定工作区和 `<Wiki>/notes` 根目录；已登记作品的首个 Session 也沿用作品保存的 Wiki。环境变化后，作品和 Session 保留各自保存的根目录，包括使用符号链接的 Notes 目录。缺失的已保存 Wiki 不会被重建。修改原生工作区或 preset 后，需要恢复绑定的 Wiki 和 Media Desk preset，才能再次从工作台打开。
 
@@ -67,11 +67,11 @@ Media Desk 提供封面、配图与分镜要求并登记返回文件。插件后
 <a id="notes-work-files"></a>
 ### Notes 作品文件
 
-新作品使用 `notes/works/<标题>.md`，重名时加短身份编号。语言保存在文件元数据中，未知语言记为 `und`。「正文」格子直接读取和编辑已登记的 Markdown，尚未成稿时也可使用。点击「直接修改」，再点击「保存」；格子显示相对文件位置和内容版本。保存草稿或接受成稿文字时，选择其作为同一份当前正文。非当前草稿与固定 AI 原稿使用隐藏的 `notes/.media-desk/history/<work-id>/` 目录。近期历史与撤销各保留五条；当前草稿、仍被引用的原稿、活动候选和编辑器冲突证据继续保留。相同的冻结快照复用文件，发布副本在接受后清理。
+新作品使用 `notes/works/<标题>.md`，重名时加短身份编号。语言保存在文件元数据中，未知语言记为 `und`。「正文」格子直接读取和编辑已登记的 Markdown，尚未成稿时也可使用。点击「直接修改」，再点击「保存」；格子显示相对文件位置和内容版本。保存草稿或接受成稿文字时，选择其作为同一份当前正文。非当前草稿与固定 AI 原稿使用隐藏的 `notes/.media-desk/history/<work-id>/` 目录。稿件保留当前稿、本次制作的固定 AI 原稿和重新成稿前的上一稿；有效语言、其他体裁、被引用证据和未完成恢复继续保留。全局撤销已移除。相同的冻结快照复用文件，发布副本在接受后清理。
 
-日常改稿由 Agent 先读取已登记文件，再用原生 `edit` 或 `write` 直接修改。`media_desk_validate` 只检查已保存文件的格式和登记身份，不修改文字、快照、索引、Store 或回执。下次工作台读取时导入有效文件变更并更新版本、历史和导航。直接编辑立即生效，停止或失败的轮次不会回滚文件，也不生成业务保存回执或工作台撤销条目。YAML 无效时须在文件中修复；结构化成稿仍使用阶段候选。
+日常改稿由 Agent 先读取已登记文件，再用原生 `edit` 或 `write` 直接修改。`media_desk_validate` 只检查已保存文件的格式和登记身份，不修改文字、快照、索引、Store 或回执。下次工作台读取时导入有效文件变更并更新版本、历史和导航。直接编辑立即生效，停止或失败的轮次不会回滚文件，也不生成业务保存回执或工作台撤销条目。YAML 无效时须在文件中修复。成稿通过 `media_desk_complete` 验收实际保存字节，最终回复失败不撤回已接受正文；旧阶段候选仍可恢复。
 
-收藏来源与明确选中的作者样文使用 `notes/materials/*.md`。元数据记录来源、采集日期、稳定的外部身份、材料类型，以及正文是完整来源还是摘录。导入条目作为作品使用时，收藏来源与可编辑作品正文分别保留。只有创建自定义风格时明确选中的材料提供个人文风依据。自定义风格、写作规则和个人语气分别使用 `notes/preferences/styles/*.md`、`notes/preferences/rules/*.md` 与 `notes/preferences/voice.md`。内置风格预设仍随包提供。
+链接登记后立即交给 llm-wiki 在绑定 Wiki 摄取来源，仅来源入库也可完成；失败保留链接与笔记供重试。已有收藏材料继续保留在 `notes/materials/*.md`。元数据记录来源、采集日期、稳定的外部身份、材料类型，以及正文是完整来源还是摘录。导入条目作为作品使用时，收藏来源与可编辑作品正文分别保留。只有创建自定义风格时明确选中的材料提供个人文风依据。自定义风格、写作规则和个人语气分别使用 `notes/preferences/styles/*.md`、`notes/preferences/rules/*.md` 与 `notes/preferences/voice.md`。内置风格预设仍随包提供。
 
 Store 保存 Notes 引用、规则启用状态和结构化成稿元数据，不保存可编辑文字副本。读取和编辑投影 Notes 的当前字节。每次成稿记录当时启用的自定义风格、规则和个人语气的固定快照，之后的外部编辑不会改变该次尝试的输入。明确导出后，`media-desk-voice` skill 随当前启用的自定义风格与规则的已接受变更同步。待保存候选保留已接受偏好文字；停用或删除规则会从导出中移除该规则。
 
@@ -97,7 +97,7 @@ Editable Markdown body.
 
 每个 Host 在初始化 Store、Settings 或 Notes 前，协作锁定规范化的数据目录及所有已保存或选中的 Notes 根目录。共享任一目录的另一个 Host 保持不可用且不初始化内容，其他插件仍可使用。正常停用插件时，先取消所属工作，等待写入和外部清理完成，再释放所有权。使用此布局前须停止旧版本，它们不参与这些锁。
 
-点击工作台顶部的「恢复保存与迁移」，在备份验证后将旧作品、已保存语言版本、收藏材料和可编辑写作偏好迁入 Notes。迁移会从 Store 和 `settings.json` 删除这些可编辑文字；无关 Wiki 笔记保持不变。「作品语言」选择器在保留的版本之间切换。保存失败会保留候选；重试返回原接受回执，不重新生成。冲突核对可保留当前正文或采用保留的外部版本。撤销还原所属作品编辑并保留后来的不重叠修改。迁移、修复和离线回滚见 [Notes 恢复](GUIDE.zh.md#notes-recovery)。
+点击工作台顶部的「恢复保存与迁移」，在备份验证后将旧作品、已保存语言版本、收藏材料和可编辑写作偏好迁入 Notes。迁移会从 Store 和 `settings.json` 删除这些可编辑文字；无关 Wiki 笔记保持不变。「作品语言」选择器在保留的版本之间切换。保存失败会保留候选；重试返回原接受回执，不重新生成。冲突核对可保留当前正文或采用保留的外部版本。稿件版本提供原稿与上一稿的正文恢复；旧版未完成撤销保存仍按原身份恢复。迁移、修复和离线回滚见 [Notes 恢复](GUIDE.zh.md#notes-recovery)。
 
 <a id="development"></a>
 ## 开发
@@ -117,7 +117,7 @@ pnpm test
 
 [原生运行时 fixture](test/fixtures/native-runtime.js)安装隔离的官方 Web profile，在临时 Wiki 上运行真实的 Loader、SessionController 和工具。模型适配器仅控制外部模型响应。[技能指令记录](test/fixtures/llm-wiki.instructions.json)标识固定的 `llm-wiki` 指令文件；不包含个人 Wiki 页面。
 
-[Notes 存储测试](test/notes-storage.test.js)覆盖公开读取、编辑、登记、修复和已保存根目录绑定。[直接文件测试](test/native-file-edits.test.js)检查原生 read/edit/write、格式修复、工作台刷新及校验无写入。[恢复](test/notes-recovery.test.js)、[撤销](test/notes-undo.test.js)和[迁移](test/notes-migration.test.js)通过公开 Host 检查保留的文件与回执。[所有权测试](test/write-ownership.test.js)使用独立进程和暂停的公开 Store 操作，检查竞争、写入排空及被终止持有者的恢复。
+[Notes 存储测试](test/notes-storage.test.js)覆盖公开读取、编辑、登记、修复和已保存根目录绑定。[直接文件测试](test/native-file-edits.test.js)检查原生 read/edit/write、格式修复、工作台刷新及校验无写入。[恢复](test/notes-recovery.test.js)、[旧撤销恢复](test/notes-undo.test.js)和[迁移](test/notes-migration.test.js)检查保留的文件与回执。[所有权测试](test/write-ownership.test.js)使用独立进程和暂停的公开 Store 操作，检查竞争、写入排空及被终止持有者的恢复。
 
 <a id="understand-the-implementation"></a>
 ## 理解实现
@@ -127,7 +127,7 @@ pnpm test
 
 [组合补丁](cordis.patch.yml)激活包的 Host 和专用创作 preset。[Host](src/host.js)鉴权 `/media-desk` 请求，通过[目录所有权](src/write-owner.js)串行执行编辑。[Notes](src/notes.js)在 [Store](src/store.js) 读取时投影已登记作品、材料和偏好；持久化行只保留引用与运行状态，不保存可编辑文字。[原生关联](src/native-sessions.js)保存控制器实际身份、Wiki／Notes 根目录、DSH home、preset 和初始模型。DSH 的 SessionController 管理运行中的 Agent；页面导航只改变客户端订阅。[浏览器入口](client/index.jsx)注册侧栏面板并打开已保存 Session。[Producer](src/produce.js)保留结构化策划案和固定偏好版本，通过已登记正文接受文字。
 
-[保存记录](src/notes-writes.js)在发布前保留独立候选、已接受原版本及移出的编辑器文件。每次保存使用一份原子更新的日志，兼容只有 proposal 的旧记录。一次 Store 替换接受引用、回执及关联结构化数据，随后发送通知。[逆向编辑](src/notes-undo.js)使用固定的前后版本，无引用的私有逆向文件随记录过期清理；[迁移](src/notes-migration.js)验证备份，并在 Wiki 外保留回滚证据。
+[保存记录](src/notes-writes.js)在发布前保留独立候选、已接受原版本及移出的编辑器文件。每次保存使用一份原子更新的日志，兼容只有 proposal 的旧记录。一次 Store 替换接受引用、回执及关联结构化数据，随后发送通知。[旧版逆向记录](src/notes-undo.js)只为未完成恢复保留，无引用的私有逆向文件随记录过期清理；[迁移](src/notes-migration.js)验证备份，并在 Wiki 外保留回滚证据。
 
 </details>
 
@@ -159,11 +159,11 @@ pnpm test
 
 #### 模型看到什么
 
-`media_desk_produce` 在开始成稿时接受脚本／文章体裁和自动生图选择。Host 为本次尝试固定两项选择，并通过所属阶段返回。仅文字模式保留画面描述，供显式补画。 原生 Agent 通过[业务工具](src/native-context.js)读取有界作品、保留草稿引用、冻结写作偏好、选定材料和指标。日常文件编辑使用原生文件工具与只读 `media_desk_validate` 校验。业务操作须满足实际 Session 归属与当前 Notes 版本；选段也保留选择时版本。`media_desk_edit` 的 `revise_production` 操作须匹配当前尝试，修改选中的 Notes 正文或有界画面描述，并返回供 `media_desk_produce` 显式重画的目标。同一结果身份与相同参数返回已保存回执；不同参数报告冲突。结构化策划、脚本、风格和规则候选须匹配已持久成功的原生轮次。Host 图片任务消费已接受策划；生图工具仅接收图片提示词，不接收文字模型凭据。 全局规则复盘先以 `kind: "work"` 且省略 `id`、传入 null 或空字符串调用 `media_desk_read` 列举作品，再使用返回的作品 ID 读取当前 Notes 和固定 AI 原稿引用。全局阶段的 `workId: null`；阶段和会话关联 ID 不代表作品。指标以 `itemId` 返回关联作品，未关联时为 null；未关联指标不能支持针对某件作品的结论。证据不足时可不提出规则；规则提案须由用户审阅。
+`media_desk_produce` 在开始成稿时接受脚本／文章体裁和自动生图选择。Host 为本次尝试固定两项选择，并通过所属阶段返回。仅文字模式保留画面描述，供显式补画。 原生 Agent 通过[业务工具](src/native-context.js)读取有界作品、保留草稿引用、冻结写作偏好、选定材料和指标。日常文件编辑使用原生文件工具与只读 `media_desk_validate` 校验。业务操作须满足实际 Session 归属与当前 Notes 版本；选段也保留选择时版本。`media_desk_edit` 的 `revise_production` 操作须匹配当前尝试，修改选中的 Notes 正文或有界画面描述，并返回供 `media_desk_produce` 显式重画的目标。同一结果身份与相同参数返回已保存回执；不同参数报告冲突。新制作以保存文件的实际字节和回执完成；风格提炼与复盘保存 Wiki 文件，不自动启用偏好。旧结构化候选仍须匹配已持久成功的原生轮次。Host 图片任务消费已接受策划；生图工具仅接收图片提示词，不接收文字模型凭据。 全局规则复盘先以 `kind: "work"` 且省略 `id`、传入 null 或空字符串调用 `media_desk_read` 列举作品，再使用返回的作品 ID 读取当前 Notes 和固定 AI 原稿引用。全局阶段的 `workId: null`；阶段和会话关联 ID 不代表作品。指标以 `itemId` 返回关联作品，未关联时为 null；未关联指标不能支持针对某件作品的结论。证据不足时可不提出规则；规则提案须由用户审阅。
 
 #### Token 影响
 
-较大读取返回完整对象 JSON 文字的分片及 `nextOffset`，连续分片可以还原对象。限制按分片字符计数，响应另加有界分页字段。策划与写作在保留的作品 Session 中使用独立原生轮次。风格提炼使用明确选定的样文；规则仍为可审查提案。图片请求使用独立配置的后端。
+较大读取返回完整对象 JSON 文字的分片及 `nextOffset`，连续分片可以还原对象。限制按分片字符计数，响应另加有界分页字段。研究与写作在保留的作品 Session 中连续执行，文件验收后调度选定图片。风格提炼使用明确选定的样文；规则仍为可审查提案。图片请求使用独立配置的后端。
 
 #### KV Cache 影响
 
@@ -173,11 +173,11 @@ pnpm test
 
 <a id="known-limitations-and-deferred-work"></a>
 
-- 兼容范围固定为完整的 DSH `0.2.2-rc.5` Web profile。排期不向平台发布，整体成稿完成时仍可能存在失败图片，Host 中断的任务需要重新成稿。使用同一 DSH home 的 profile 共享工作台数据和关联。
+- 兼容范围固定为完整的 DSH `0.2.2-rc.5` Web profile。排期不向平台发布，整体成稿完成时仍可能存在失败图片，中断的稿件可在保留的作品对话中接续。使用同一 DSH home 的 profile 共享工作台数据和关联。
 - 插件生成使用原生 Session；Agent 直接修改内容，npm CLI 只读取和校验。语法／构建检查和可控模型 fixture 不证明真实模型质量、付费图片服务可用性或订阅登录；本机验收记录说明实际模型与浏览器结果。
 - 未发送附件保留在 DSH 浏览器运行时，硬刷新后需重新添加；刷新前可先发送。已发送附件历史与已保存文字草稿由 DSH 管理。
 - 中断或失败的原生创建保留待建立状态。**重试建立关联**校验并绑定已记录的 Session，不发送输入或替换其历史。尚未记录 Session ID 时，使用**开始新对话**。通过 `/media-desk/sessions` 或 `<DSH_HOME>/media-desk/sessions.json` 检查保留的错误与身份。
-- 迁移保留旧作品文字、草稿、固定 AI 原稿、已保存语言、收藏材料和可编辑写作偏好。已接受媒体使用 `notes/assets/<work-title>/`；敏感的提供方设置与原始指标仍位于 Notes 外。重叠的逆向编辑需要先修复冲突；撤销失败保留记录。任务候选须通过所属任务校验，重试保存才可接受。
+- 迁移保留旧作品文字、草稿、固定 AI 原稿、已保存语言、收藏材料和可编辑写作偏好。已接受媒体使用 `notes/assets/<work-title>/`；敏感的提供方设置与原始指标仍位于 Notes 外。全局撤销已移除，旧版未完成撤销保存仍可恢复。任务候选须通过所属任务校验，重试保存才可接受。
 - 协作锁仅覆盖同机本地 Host，普通编辑器不参与。保留的编辑器句柄可在接受后继续修改移出的文件；后续读取保留双方版本并报告冲突。Notes 发布与 Store 接受分步执行，使用恢复日志，不构成文件系统事务。DSH 可在五秒关闭超时后强制退出，即使启动器退出码为零，成稿也可能仍处于中断状态。
 
 ### 开发备注

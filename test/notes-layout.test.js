@@ -40,7 +40,7 @@ test('标题文件可读，重复标题和外部文件不被覆盖', async t => 
   assert.equal(await readFile(join(first.content.notesRoot, 'works', 'Untouched.md'), 'utf8'), 'External content')
 })
 
-test('历史隐藏且重复冻结复用文件，旧版本过期后最近编辑仍可撤销并冷读取', async t => {
+test('历史隐藏且重复冻结复用文件，旧版本过期后当前稿仍可冷读取', async t => {
   const { store, owner, edit, id } = await fixture(t)
   let work = (await store.read()).items.find(row => row.id === id)
   const first = work.content.snapshot
@@ -53,15 +53,15 @@ test('历史隐藏且重复冻结复用文件，旧版本过期后最近编辑�
   for (let version = 1; version <= 9; version++) await edit([{ op: 'update_item', id, body: `Version ${version}` }])
   work = (await store.read()).items.find(row => row.id === id)
   assert.equal(work.body, 'Version 9')
-  assert.ok(work.textHistory.length <= 5)
+  assert.equal(work.textHistory?.length ?? 0, 0)
   await assert.rejects(readFile(join(first.notesRoot, first.relativePath)), { code: 'ENOENT' })
   assert.deepEqual((await store.retrySave(originalReceipt.id)).acceptance, originalReceipt)
-  await store.undoLast()
-  assert.equal((await store.read()).items.find(row => row.id === id).body, 'Version 8')
+  await assert.rejects(store.undoLast(), { code: 'notes/undo-retired' })
+  assert.equal((await store.read()).items.find(row => row.id === id).body, 'Version 9')
   const cold = new Store(owner.dataRoot, owner)
   cold.notes = new Notes(owner)
   await cold.notes.init()
-  assert.equal((await cold.read()).items.find(row => row.id === id).body, 'Version 8')
+  assert.equal((await cold.read()).items.find(row => row.id === id).body, 'Version 9')
   await assert.rejects(readdir(join(work.content.notesRoot, 'history')), { code: 'ENOENT' })
   const records = (await cold.saves()).filter(row => row.files.some(file => file.kind === 'index'))
   assert.ok(records.length <= 1)
@@ -127,31 +127,20 @@ test('单份保存日志支持冷读取与旧 proposal 恢复，锁根目录以�
   await assert.rejects(readFile(legacy), { code: 'ENOENT' })
 })
 
-test('过期撤销文件清理，近期撤销与未完成保存仍可冷恢复', async t => {
-  const { store, owner, edit, id } = await fixture(t)
-  const undoRoot = join(store.filesDir, 'undo')
-  await edit([{ op: 'update_item', id, pos: { x: 1, y: 0 } }])
-  const expired = store.state.notesUndo.at(-1).changes.relativePath
-  await writeFile(join(undoRoot, 'external.json'), 'Unrelated private file')
-  for (let x = 2; x <= 8; x++) await edit([{ op: 'update_item', id, pos: { x, y: 0 } }])
-  await owner.drain()
+test('Wiki citations and externally modified history survive pruning while unrelated snapshots expire', async t => {
+  const { store, edit, id } = await fixture(t)
+  const initial = (await store.read()).items.find(row => row.id === id).content.snapshot
+  const initialBytes = await store.notes.readBytes(initial)
+  await writeFile(join(initial.notesRoot, 'review-evidence.md'), `# Review\n\nEvidence: ${initial.relativePath}\n`)
+  await edit([{ op: 'update_item', id, body: 'Version 1' }])
+  const changed = (await store.read()).items.find(row => row.id === id).content.snapshot
+  await writeFile(join(changed.notesRoot, changed.relativePath), 'Retained external editor bytes')
+  await edit([{ op: 'update_item', id, body: 'Version 2' }])
+  const expired = (await store.read()).items.find(row => row.id === id).content.snapshot
+  for (let i = 3; i <= 5; i++) await edit([{ op: 'update_item', id, body: `Version ${i}` }])
   await store.run(() => pruneNotesHistory(store))
-  assert.equal(store.state.notesUndo.length, 5)
-  await assert.rejects(readFile(join(store.filesDir, expired)), { code: 'ENOENT' })
-  assert.equal(await readFile(join(undoRoot, 'external.json'), 'utf8'), 'Unrelated private file')
-  const persist = store.persist
-  store.persist = async () => { throw Object.assign(new Error('Fixture full disk'), { code: 'ENOSPC' }) }
-  try { await assert.rejects(edit([{ op: 'update_item', id, body: 'Pending text' }]), { code: 'ENOSPC' }) }
-  finally { store.persist = persist }
-  const pending = store.writes.records.find(row => row.status === 'failed')
-  assert.ok(pending.undoEntry)
-  await store.run(() => pruneNotesHistory(store))
-  assert.ok(await readFile(join(store.filesDir, pending.undoEntry.changes.relativePath)))
-  const cold = new Store(owner.dataRoot, owner)
-  cold.notes = new Notes(owner)
-  await cold.notes.init()
-  assert.equal((await cold.read()).items.find(row => row.id === id).pos.x, 8)
-  await cold.undoLast()
-  assert.equal((await cold.read()).items.find(row => row.id === id).pos.x, 7)
-  assert.equal((await cold.retrySave(pending.id)).state.items.find(row => row.id === id).body, 'Pending text')
+  assert.deepEqual(await store.notes.readBytes(initial), initialBytes)
+  assert.equal(await readFile(join(changed.notesRoot, changed.relativePath), 'utf8'), 'Retained external editor bytes')
+  await assert.rejects(readFile(join(expired.notesRoot, expired.relativePath)), { code: 'ENOENT' })
+  assert.equal((await store.read()).items.find(row => row.id === id).body, 'Version 5')
 })

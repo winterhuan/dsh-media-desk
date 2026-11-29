@@ -1,7 +1,7 @@
 // 工作台的唯一写入口：对话、界面操作都走这里，统一校验字段并产出回执。
 // 模型输出也是不可信输入，所以这里只放行白名单字段。
 import { currentLang, platformName, tr } from './i18n.js'
-import { draftFormat } from './style.js'
+import { draftFormat, normalizeSources } from './style.js'
 
 export const STATUSES = ['idea', 'outline', 'draft', 'ready', 'published']
 export const STATUS_LABEL = { idea: '灵感', outline: '大纲', draft: '草稿', ready: '待发布', published: '已发布' }
@@ -16,14 +16,16 @@ export function statusLabel(status) {
 const ITEM_FIELDS = {
   title: 'text', body: 'text', kind: 'kind', url: 'url', source: 'text', tags: 'list', status: 'status', angleId: 'id',
   personaIds: 'list', parentId: 'id', rel: 'text', scheduledAt: 'date', platform: 'platform', pinned: 'bool', media: 'media', pos: 'pos', score: 'num',
-  language: 'language',
+  language: 'language', styleId: 'id', captureStatus: 'capture', captureError: 'text', reviewPath: 'text',
 }
 const PERSON_FIELDS = { name: 'text', role: 'text', note: 'text', traits: 'list', tone: 'num' }
 const ANGLE_FIELDS = { name: 'text', hook: 'text', prompt: 'text' }
-const STYLE_FIELDS = { name: 'text', icon: 'text', summary: 'text', tone: 'text', sentences: 'text', opening: 'text', structure: 'text', logic: 'text', story: 'text', flow: 'text', words: 'list', avoid: 'list', samples: 'list' }
+const STYLE_FIELDS = { name: 'text', icon: 'text', summary: 'text', tone: 'text', sentences: 'text', opening: 'text', structure: 'text', logic: 'text', story: 'text', flow: 'text', words: 'list', avoid: 'list', samples: 'list', sources: 'sources' }
 const SKILL_FIELDS = { name: 'text', rule: 'text', source: 'text', status: 'text', confidence: 'num', evidence: 'text', scope: 'text', before: 'text', after: 'text', relatedRuleId: 'text' }
 const METRIC_FIELDS = { itemId: 'id', platform: 'platform', date: 'date', views: 'num', likes: 'num', comments: 'num', shares: 'num', saves: 'num' }
 const ACCOUNT_FIELDS = { platform: 'text', handle: 'text', url: 'url', followers: 'num', note: 'text', title: 'text', description: 'text', avatar: 'url', fetchedAt: 'date', fetchError: 'text' }
+
+const STRICT = new Set(['sources', 'capture'])
 
 let counter = 0
 export function newId(prefix = 'x') {
@@ -42,6 +44,8 @@ function isHttpUrl(value) {
 
 function coerce(type, value) {
   switch (type) {
+    case 'capture': return ['pending', 'complete', 'failed'].includes(value) ? value : undefined
+    case 'sources': return normalizeSources(value)
     case 'text': return typeof value === 'string' ? value.slice(0, 40000) : undefined
     case 'id': return value === null || typeof value === 'string' ? value : undefined
     case 'kind': return KINDS.includes(value) ? value : undefined
@@ -72,6 +76,8 @@ function pick(fields, input) {
   for (const [key, type] of Object.entries(fields)) {
     if (input?.[key] === undefined) continue
     const value = coerce(type, input[key])
+    // Dropping evidence or ingestion state silently would report success for a write that never happened.
+    if (value === undefined && STRICT.has(type)) throw new Error(tr('字段 {key} 格式无效', { key }))
     if (value !== undefined) out[key] = value
   }
   return out

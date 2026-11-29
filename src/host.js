@@ -10,14 +10,12 @@ import { pipeline } from 'node:stream/promises'
 import { Service } from '@deepseek-ai/cordis'
 import { modelInfo } from './ai.js'
 import { defaultExportDir, resolveExportDir, saveProduction } from './export.js'
-import { harvest, harvestText } from './harvest.js'
 import { generateImage } from './images.js'
 import { generateToolImage, imageTool } from './image-tool.js'
-import { computeInsights, exportSkill, ruleLearningInstructions } from './learn.js'
+import { computeInsights, exportSkill } from './learn.js'
 import { applyOps, newId } from './ops.js'
 import { Producer } from './produce.js'
 import { publicSettings, Settings, imageReady } from './settings.js'
-import { stylePrompts } from './style.js'
 import { dshHome, Store } from './store.js'
 import { currentLang, platformName, tr, withLang } from './i18n.js'
 import { samplesNeedLocale } from './seed.js'
@@ -121,55 +119,51 @@ async function chatTurn(ctx, store, desk, body) {
   store.notes.assertExpected(state, body.expectedContent ?? {})
   const association = await desk.nativeSessions.open(workId)
   const requestId = newId('native-chat')
+  if (body.captureWorkId) await store.mutate('关联摄取任务', draft => {
+    const work = draft.items.find(row => row.id === body.captureWorkId)
+    work.captureRequest = { sessionId: association.sessionId, requestId }
+  })
   await desk.nativeSessions.service('sessionController').prompt({ sessionId: association.sessionId, requestId, mode: body.mode === 'steer' ? 'steer' : 'queue',
     content: [{ type: 'text', text: message }] }, desk.ownership.signal)
   return { association, requestId, state }
 }
 
 async function extractStyle(ctx, store, body, signal) {
-  const urls = (Array.isArray(body.urls) ? body.urls : []).map(row => String(row).trim()).filter(Boolean).slice(0, 5)
-  const parts = [String(body.text ?? '').trim()].filter(Boolean)
-  const failures = []
-  for (const url of urls) {
-    try {
-      const page = await harvestText(url, fetch, signal)
-      if (page.text.length >= 80) parts.push(`${page.title ?? ''}\n${page.text}`)
-      else failures.push(tr('{url}：页面上几乎没有文字，可能需要登录', { url }))
-    } catch (err) {
-      signal.throwIfAborted()
-      failures.push(tr('{url}：{error}', { url, error: err.message }))
-    }
-  }
-  const material = parts.join('\n\n---\n\n')
-  if (material.length < 80) {
-    throw Object.assign(new Error(failures.length ? tr('抓不到内容。{reason}。可以把内容直接贴进来。', { reason: failures[0] }) : tr('内容太少了，至少贴一段完整的文字')), { status: 400 })
-  }
-  const name = typeof body.name === 'string' ? body.name.trim().slice(0, 20) : ''
-  const source = urls.length && parts.length === urls.length ? tr('链接') : urls.length ? tr('内容和链接') : tr('内容')
-  return styleFromMaterial(ctx, store, { material, name, source, sourceUrls: urls, failures, signal })
-}
-
-async function styleFromMaterial(ctx, store, { material, name, source, sourceUrls = [], failures = [], signal }) {
   signal.throwIfAborted()
-  const sampleMaterial = { title: name || tr('作者样文'), body: material, source, url: sourceUrls[0], collectedAt: new Date().toISOString(),
-    materialType: 'author-sample', completeness: sourceUrls.length ? 'complete' : 'excerpt', selectedAuthorSample: true }
-  const prompts = stylePrompts(material, name)
-  const stage = await ctx.mediaDesk.nativeWork.request('style', null, prompts.system + '\n' + prompts.user, { data: { name, source, sourceUrls, sampleMaterial } })
-  return { stage, failures }
+  const urls = Array.isArray(body.urls) ? body.urls.filter(url => typeof url === 'string').slice(0, 5) : []
+  const text = typeof body.text === 'string' ? body.text.slice(0, 100000) : ''
+  if (!urls.length && !text.trim()) throw Object.assign(new Error('Provide selected author samples or links'), { status: 400 })
+  return chatTurn(ctx, store, ctx.mediaDesk, { message: 'Use media-desk learning.md and llm-wiki to ingest these explicitly selected author samples and save a style with source references. Save without selecting or activating it. Account URLs require selecting samples before analysis.\n' + JSON.stringify({ name: body.name, urls, text }) })
 }
 
 async function addFromUrl(ctx, store, body, signal) {
-  const url = String(body.url || '').trim()
-  const info = await harvest(url, fetch, signal)
   signal.throwIfAborted()
-  const op = {
-    op: 'add_item', kind: 'web', title: body.title || info.title || url, body: body.note || info.description || '', url: info.url, source: info.siteName, tags: Array.isArray(body.tags) ? body.tags : [],
-    media: info.image ? { src: info.image } : null,
+  const url = String(body.url || '').trim()
+  let parsed
+  try { parsed = new URL(url) } catch { throw Object.assign(new Error('Provide an HTTP(S) URL'), { status: 400 }) }
+  if (!['https:', 'http:'].includes(parsed.protocol)) throw Object.assign(new Error('Provide an HTTP(S) URL'), { status: 400 })
+  let id = body.id
+  if (!id) {
+    const existing = (await store.read()).items.find(row => row.url === url)
+    if (existing) return { id: existing.id, existing: true, captureStatus: existing.captureStatus }
   }
-  return store.mutate(tr('收藏《{title}》', { title: op.title.slice(0, 12) }), (draft) => {
-    const { receipts, errors } = applyOps(draft, [op])
-    return { receipts, errors, id: receipts[0]?.target, state: draft }
-  })
+  if (!id) {
+    const added = await store.mutate('登记链接灵感', draft => applyOps(draft, [{ op: 'add_item', kind: 'web', title: body.title || url,
+      body: body.note || '', url, source: parsed.hostname, language: body.language ?? 'zh', captureStatus: 'pending' }]))
+    id = added.receipts[0]?.target
+  }
+  const work = (await store.read()).items.find(row => row.id === id)
+  if (!work || work.url !== url) throw Object.assign(new Error('Link does not match this work'), { status: 409 })
+  await store.mutate('摄取来源', draft => { const item = draft.items.find(row => row.id === id); item.captureStatus = 'pending'; delete item.captureError })
+  try {
+    const result = await chatTurn(ctx, store, ctx.mediaDesk, { focusId: id, captureWorkId: id,
+      message: 'Use media-desk workbench.md and the effective llm-wiki skill to ingest this link now: ' + url
+        + '\nPreserve the registered idea and notes. Store acquired source text in the bound Wiki, then write sources[{title,reference,date,limitations,url}] into the work frontmatter. Source-only ingestion is sufficient; do not require a synthesis page. After validating the work, use update_item to set captureStatus complete (only after actual source files exist) or failed with captureError describing missing material. Return saved paths and gaps.' })
+    return { ...result, id }
+  } catch (error) {
+    await store.mutate('摄取未完成', draft => { const item = draft.items.find(row => row.id === id); item.captureStatus = 'failed'; item.captureError = error.message })
+    return { id, error: error.message }
+  }
 }
 
 async function handleUpload(req, store, res) {
@@ -251,6 +245,12 @@ async function route(ctx, store, desk, req, res) {
       }, { undoable: false, expectedContent: { [body.id]: body.expectedContent } })
       return json(res, 200, result)
     }
+    case 'notes/source': {
+      const item = (await store.read()).items.find(row => row.id === body.id)
+      const reference = body.review ? item?.reviewPath : item?.noteMetadata?.sources?.[body.index]?.reference
+      return json(res, 200, await store.sourceFile(item, reference))
+    }
+    case 'notes/manuscript': return json(res, 200, await store.manuscript(body))
     case 'notes/version': return json(res, 200, await store.savedVersion(body))
     case 'notes/resolve': return json(res, 200, await store.resolveSave(body))
     case 'notes/retry': return json(res, 200, await store.retrySave(body.id))
@@ -310,7 +310,8 @@ async function route(ctx, store, desk, req, res) {
       const state = await store.read()
       const item = state.items.find(row => row.id === body.id)
       if (!item?.production?.article) return json(res, 400, { error: tr('还没有可以保存的成稿') })
-      if (item.production.attemptId && !state.nativeRequests?.some(row => row.id === item.production.nativeStageId && row.status === 'accepted' && row.data.planId === item.production.attemptId)) {
+      if (item.production.completionKey && !state.receipts?.some(row => row.resultKey === item.production.completionKey)) throw Object.assign(new Error('Saved manuscript receipt is missing'), { status: 409 })
+      if (item.production.attemptId && !item.production.completionKey && !state.nativeRequests?.some(row => row.id === item.production.nativeStageId && row.status === 'accepted' && row.data.planId === item.production.attemptId)) {
         return json(res, 409, { error: tr('当前策划的脚本尚未接受，请等待完成后保存') })
       }
       store.notes.assertExpected(state, body.expectedContent ?? {})
@@ -362,9 +363,13 @@ async function route(ctx, store, desk, req, res) {
     case 'skills/learn': {
       if (body.workId !== undefined && (typeof body.workId !== 'string' || !body.workId.trim())
         || body.feedback !== undefined && (typeof body.feedback !== 'string' || body.feedback.length > 20000)) return json(res, 400, { error: tr('请选择作品，修改总结最多 20000 字') })
-      const stage = await desk.nativeWork.request('rules', null, ruleLearningInstructions(body.workId),
-        { data: { sourceWorkId: body.workId, expectedSourceContent: body.expectedContent, editFeedback: body.feedback ?? '' } })
-      return jsonState(res, store, { stage })
+      const source = body.workId && (await store.read()).items.find(row => row.id === body.workId)
+      if (body.workId && !source?.content) return json(res, 404, { error: 'Registered work not found' })
+      if (source) store.notes.assertExpected(await store.read(), { [source.id]: body.expectedContent })
+      const result = await chatTurn(ctx, store, desk, { message: 'Read current preferences including proposed rules. ' + (body.workId ? 'Review only work ' + JSON.stringify(body.workId) + '.' : 'List registered works and select relevant works with supporting evidence.')
+        + '\nUse media-desk learning.md and llm-wiki. Save the review under the bound Wiki notes/reviews, then attach its path with update_item reviewPath. Compare the fixed AI original, current manuscript and supplied feedback; propose general rules for user confirmation. Do not activate them.\n'
+        + JSON.stringify({ sourceWorkId: body.workId, sourceTitle: source?.title, content: source?.content, original: source?.production?.aiVersion, feedback: body.feedback ?? '' }) })
+      return jsonState(res, store, result)
     }
     case 'skills/export': {
       const state = await store.read()

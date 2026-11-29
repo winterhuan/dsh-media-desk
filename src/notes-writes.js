@@ -5,7 +5,6 @@ import { copyFile, link, lstat, mkdir, readFile, readdir, rename, rm, writeFile 
 import { dirname, join } from 'node:path'
 import { writeFileAtomic } from '@deepseek-ai/dsh-atomic-write'
 import { stateChanges } from './state-changes.js'
-import { notesUndoEntry } from './notes-undo.js'
 import { notesSaveMessage } from './notes.js'
 import { tr } from './i18n.js'
 import { historyDirectory } from './notes-paths.js'
@@ -127,7 +126,6 @@ export class NotesWrites {
       resources: entries.filter(entry => entry.kind !== 'work').map(entry => ({ subjectId: entry.subjectId, kind: entry.kind, ...entry.after })), outcome }
     const record = { version: 1, id, resultKey, payloadHash, label, createdAt: receipt.acceptedAt,
       status: 'candidate', files: entries, changes, references: [...references.values()], receipt, requiresValidation }
-    if (undoable) record.undoEntry = await notesUndoEntry(record, this.store.filesDir, before)
     if (undoOf) { record.undoOf = undoOf; receipt.undoOf = undoOf }
     await mkdir(join(this.root, id), { recursive: true, mode: 0o700 })
     await this.save(record)

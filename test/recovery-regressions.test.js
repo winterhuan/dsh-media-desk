@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { readFile, unlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { nativeRuntime } from './fixtures/native-runtime.js'
+import { legacyRuntime as nativeRuntime } from './fixtures/legacy-runtime.js'
 import { inspectRuntime } from './fixtures/inspector.js'
 
 const read = { name: 'media_desk_read', arguments: { kind: 'work' } }

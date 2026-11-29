@@ -80,7 +80,7 @@ export async function main(argv = process.argv.slice(2)) {
     input: { type: 'string' }, out: { type: 'string' }, lang: { type: 'string', default: 'zh' }, help: { type: 'boolean' },
   } })
   if (values.help || !positionals.length) {
-    console.log('media-desk <action> --input <JSON-file> [--mode auto|standalone|plugin] [--home <DSH_HOME>] [--wiki <Wiki>] [--out <result-file>]\nActions: read begin commit ops rules style cancel capture asset redraw revise upload export insights settings validate undo voice-export recovery retry version resolve register language migrate\nplugin-only: api (input: {path, body?}); credentials come from the live login log or MEDIA_DESK_LOGIN_URL.')
+    console.log('media-desk <action> --input <JSON-file> [--mode auto|standalone|plugin] [--home <DSH_HOME>] [--wiki <Wiki>] [--out <result-file>]\nActions: read begin commit ops rules style cancel capture asset redraw revise upload export insights settings validate manuscript voice-export recovery retry version resolve register language migrate\nplugin-only: api (input: {path, body?}); credentials come from the live login log or MEDIA_DESK_LOGIN_URL.')
     return
   }
   if (!['auto', 'standalone', 'plugin'].includes(values.mode)) throw new Error('mode must be auto, standalone or plugin')

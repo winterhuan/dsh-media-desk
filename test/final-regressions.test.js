@@ -4,7 +4,7 @@ import test from 'node:test'
 import { mkdtemp, open, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { nativeRuntime } from './fixtures/native-runtime.js'
+import { legacyRuntime as nativeRuntime } from './fixtures/legacy-runtime.js'
 import { inspectRuntime } from './fixtures/inspector.js'
 import { hostRuntime } from './fixtures/host-runtime.js'
 

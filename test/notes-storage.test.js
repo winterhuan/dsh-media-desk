@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { mkdir, readFile, readdir, realpath, rename, stat, symlink, unlink, utimes, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { nativeRuntime } from './fixtures/native-runtime.js'
+import { legacyRuntime as nativeRuntime } from './fixtures/legacy-runtime.js'
 
 async function waitForFile(path, timeout = 15000) {
   const deadline = Date.now() + timeout
@@ -442,69 +442,6 @@ test('已登记作品保存不同草稿格式时选择同一主文件，并保�
     assert.equal(Object.hasOwn(draft, 'text'), false)
     assert.equal(Object.hasOwn(draft, 'aiText'), false)
   }
-})
-
-test('撤销正文改动经由当前 Notes 文件取得新版本，保留已经登记的历史引用', { timeout: 180000 }, async t => {
-  const runtime = await nativeRuntime(t)
-  await runtime.start()
-  const added = await runtime.host('ops', { undoable: false, ops: [{ op: 'add_item', title: 'Undo current Notes text', body: 'The starting current body.\n', language: 'en' }] })
-  const id = added.value.receipts[0].target
-  await runtime.host('ops', { ops: [{ op: 'update_item', id, body: 'The first authored edit.\n' }] })
-  await runtime.host('ops', { ops: [{ op: 'update_item', id, body: 'The second authored edit.\n' }] })
-  const beforeUndo = (await runtime.host('state')).value.state.items.find(row => row.id === id)
-  const history = beforeUndo.textHistory
-  assert.equal(history.length, 2)
-  const undone = await runtime.host('undo', {})
-  assert.equal(undone.status, 200, JSON.stringify(undone.value))
-  const current = undone.value.state.items.find(row => row.id === id)
-  assert.equal(current.body, 'The first authored edit.\n')
-  assert.equal(current.content.revision, beforeUndo.content.revision + 1)
-  for (const reference of history) assert.ok(current.textHistory.some(saved => saved.relativePath === reference.relativePath))
-  assert.match(await readFile(join(current.content.notesRoot, current.content.relativePath), 'utf8'), /The first authored edit\./)
-  const file = join(current.content.notesRoot, current.content.relativePath)
-  await runtime.host('ops', { ops: [{ op: 'update_item', id, title: 'The authored title' }] })
-  await writeFile(file, (await readFile(file, 'utf8')).replace('The first authored edit.', 'The later external body.'))
-  const external = (await runtime.host('state')).value.state.items.find(row => row.id === id)
-  const titleUndo = await runtime.host('undo', {})
-  assert.equal(titleUndo.status, 200, JSON.stringify(titleUndo.value))
-  const final = titleUndo.value.state.items.find(row => row.id === id)
-  assert.equal(final.title, 'Undo current Notes text')
-  assert.equal(final.body, 'The later external body.\n')
-  assert.equal(final.content.revision, external.content.revision + 1)
-})
-
-test('撤销删除重新读取保留的登记文件，缺失时保留撤销入口且不重建正文', { timeout: 180000 }, async t => {
-  const runtime = await nativeRuntime(t)
-  await runtime.start()
-  const added = await runtime.host('ops', { undoable: false, ops: [{ op: 'add_item', title: 'Restore the registered file', body: 'The retained primary.\n', language: 'en' }] })
-  const id = added.value.receipts[0].target
-  const reference = added.value.state.items.find(row => row.id === id).content
-  const path = join(reference.notesRoot, reference.relativePath)
-  const bytes = await readFile(path, 'utf8')
-  await runtime.host('ops', { ops: [{ op: 'delete_item', id }] })
-  const moved = join(runtime.root, 'temporarily-moved.md')
-  await rename(path, moved)
-  const missing = await runtime.host('undo', {})
-  assert.equal(missing.status, 409)
-  assert.equal(missing.value.code, 'notes/missing')
-  const pending = await runtime.host('state')
-  assert.equal(pending.value.canUndo, true)
-  assert.equal(pending.value.state.items.some(row => row.id === id), false)
-  await assert.rejects(readFile(path), { code: 'ENOENT' })
-  await rename(moved, path)
-  const external = bytes.replace('The retained primary.', 'The later external primary.')
-  await writeFile(path, external)
-  const restored = await runtime.host('undo', {})
-  assert.equal(restored.status, 200, JSON.stringify(restored.value))
-  const work = restored.value.state.items.find(row => row.id === id)
-  assert.equal(work.body, 'The later external primary.\n')
-  assert.ok(work.content.revision > pending.value.state.notesRevisions[id])
-  assert.equal(await readFile(path, 'utf8'), external)
-  assert.equal(restored.value.canUndo, false)
-  const stale = await runtime.host('ops', { expectedContent: { [id]: reference }, ops: [{ op: 'update_item', id, body: 'An obsolete deletion input.' }] })
-  assert.equal(stale.status, 409)
-  assert.equal(stale.value.code, 'notes/conflict')
-  assert.equal(await readFile(path, 'utf8'), external)
 })
 
 test('无效主文件拒绝成稿受理，不留下运行中的虚假任务', { timeout: 180000 }, async t => {

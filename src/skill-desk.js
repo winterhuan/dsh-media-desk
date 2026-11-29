@@ -10,7 +10,6 @@ import { computeInsights, exportSkill } from './learn.js'
 import { saveProduction, resolveExportDir, defaultExportDir } from './export.js'
 import { publicSettings } from './settings.js'
 import { imageBuffer } from './images.js'
-import { harvest, harvestText } from './harvest.js'
 
 const hash = value => createHash('sha256').update(JSON.stringify(value)).digest('hex')
 const fail = (message, status = 409) => Object.assign(new Error(message), { code: 'skill/invalid', status })
@@ -27,8 +26,8 @@ export class SkillDesk {
     this.validator = new NativeWork({ mediaDesk: desk }, desk.store, null)
   }
 
-  async preferences(state) {
-    return { voice: state.voice ?? null, style: state.styles.find(row => row.id === state.activeStyleId) ?? null,
+  async preferences(state, work) {
+    return { voice: state.voice ?? null, style: state.styles.find(row => row.id === (work?.styleId === undefined ? state.activeStyleId : work.styleId)) ?? null,
       rules: state.skills.filter(row => !row.sample && ['active', 'exported'].includes(row.status)) }
   }
 
@@ -63,7 +62,8 @@ export class SkillDesk {
     if (!work?.production?.article) throw fail('No accepted production')
     this.assertIdle(state, work.id)
     const production = work.production
-    if (production.attemptId && !state.nativeRequests?.some(row => row.id === production.nativeStageId
+    if (production.completionKey && !state.receipts?.some(row => row.resultKey === production.completionKey)) throw fail('The saved manuscript has no acceptance receipt')
+    if (production.attemptId && !production.completionKey && !state.nativeRequests?.some(row => row.id === production.nativeStageId
       && row.status === 'accepted' && row.data.planId === production.attemptId)) throw fail('The current native article has not been accepted')
     if (production.skillResultId && !state.receipts?.some(row => row.resultKey === 'skill:' + production.skillResultId)) throw fail('The current skill article has no acceptance receipt')
   }
@@ -97,12 +97,19 @@ export class SkillDesk {
       if (!work?.content) throw fail('A registered work is required')
       this.assertIdle(draft, args.id)
       if ((draft.skillRequests ?? []).some(row => row.workId === args.id && row.status === 'prepared')) throw fail('A skill request is already prepared; read requests and continue or cancel it')
-      const prefs = await this.preferences(draft)
+      const prefs = await this.preferences(draft, work)
       const request = { id: requestId, workId: args.id, status: 'prepared', createdAt: new Date().toISOString(),
+        language: work.content.language, content: structuredClone(work.content),
         format: args.format ?? 'article', withImages: args.withImages ?? settings.generateImages,
         settings: { imageCount: settings.imageCount, shotCount: settings.shotCount }, expectedContent: { [work.id]: version(work) },
         preferenceVersions: { voice: await this.freeze(prefs.voice, 'voice'), style: await this.freeze(prefs.style, 'style'),
           rules: await Promise.all(prefs.rules.map(row => this.freeze(row, 'rule'))) } }
+      if (work.production) {
+        work.previousVersion = await this.store.notes.saveSnapshot(work.content, work.id, await this.store.notes.readBytes(work.content))
+        work.production.attemptId = request.id
+        for (const key of ['completionKey', 'fileRequestId', 'acceptedSha256']) delete work.production[key]
+      }
+      for (const previous of draft.skillRequests ?? []) if (previous.workId === work.id && previous.status === 'accepted') previous.status = 'superseded'
       ;(draft.skillRequests ??= []).push(request)
       return { request }
     }, { undoable: false, resultKey: 'skill-prepare:' + requestId, payloadHash: hash({ ...args, requestId }) })
@@ -111,6 +118,7 @@ export class SkillDesk {
   }
 
   async commit(args) {
+    if (args.source === 'file') return this.commitFile(args)
     for (const key of ['plan', 'result']) if (!args[key] || typeof args[key] !== 'object' || Array.isArray(args[key])) throw fail('Provide a ' + key + ' object', 400)
     const state = await this.store.read()
     const request = state.skillRequests?.find(row => row.id === args.requestId)
@@ -148,6 +156,72 @@ export class SkillDesk {
     }, { expectedContent: request.expectedContent, resultKey: 'skill:' + request.id, payloadHash })
   }
 
+  /** Accept exactly the registered bytes; retrying a receipt never rewrites a newer manuscript. */
+  async commitFile(args, authorize = () => {}) {
+    if (!args.plan || !args.result || typeof args.plan !== 'object' || typeof args.result !== 'object'
+      || Array.isArray(args.plan) || Array.isArray(args.result) || args.result.article !== undefined) throw fail('File completion requires plan and result without article', 400)
+    const state = await this.store.read()
+    const request = state.skillRequests?.find(row => row.id === args.requestId)
+      ?? state.nativeRequests?.find(row => row.id === args.requestId && row.kind === 'production')
+    if (!request) throw fail('Production request not found', 404)
+    const data = request.data ?? request
+    const expected = args.expectedContent?.[request.workId]
+    if (!expected || !/^[a-f0-9]{64}$/.test(expected.sha256)) throw fail('Supply the saved file version in expectedContent', 400)
+    const resultKey = 'file:' + request.id + ':' + expected.sha256
+    const payloadHash = hash(args)
+    const receipt = state.receipts?.find(row => row.resultKey === resultKey)
+    if (receipt) {
+      if (receipt.payloadHash !== payloadHash) throw fail('These bytes already have different completion metadata')
+      return { accepted: true, workId: request.workId, acceptance: receipt }
+    }
+    const work = state.items.find(row => row.id === request.workId)
+    const validate = () => {
+      authorize()
+      const saved = this.store.state
+      const current = saved.skillRequests?.find(row => row.id === request.id) ?? saved.nativeRequests?.find(row => row.id === request.id)
+      const target = saved.items.find(row => row.id === request.workId)
+      if (!current || !['prepared', 'pending', 'running', 'waiting', 'accepted', 'save-failed', 'interrupted'].includes(current.status)
+        || target?.production?.status === 'cancelled'
+        || target?.content?.language !== data.language || target.content.relativePath !== data.content?.relativePath
+        || target.content.notesRoot !== data.content?.notesRoot
+        || target.production?.attemptId && target.production.attemptId !== request.id) throw fail('Production identity or file association changed')
+      if (createHash('sha256').update(this.store.notes.readBytesSync(target.content)).digest('hex') !== expected.sha256) throw fail('Manuscript changed before completion')
+    }
+    validate()
+    this.store.notes.assertExpected(state, args.expectedContent)
+    if (!work?.body?.trim()) throw fail('Save a nonempty manuscript before completion', 400)
+    if (args.plan.title !== work.title || JSON.stringify(args.result.sources ?? []) !== JSON.stringify(work.noteMetadata?.sources ?? [])) throw fail('Saved title and sources must match completion metadata')
+    this.validator.validateResult({ kind: 'article', data }, { ...args.result, article: work.body })
+    this.desk.producer.validatePlan(args.plan, { imageCount: 8, shotCount: 24, flexible: true })
+    const plan = normalizePlan(args.plan, { imageCount: 8, shotCount: 24 }, work.title)
+    const result = await this.store.mutate('Accept saved manuscript', async draft => {
+      validate()
+      const target = draft.items.find(row => row.id === request.workId)
+      const current = draft.skillRequests?.find(row => row.id === request.id) ?? draft.nativeRequests.find(row => row.id === request.id)
+      const previous = target.production
+      const sameAttempt = previous?.fileRequestId === request.id
+      const asset = (value, prior) => sameAttempt && prior?.prompt === value.prompt ? prior : { ...value, status: 'skipped', renderId: randomUUID() }
+      const aiVersion = sameAttempt ? previous.aiVersion : await this.store.notes.saveSnapshot(target.content, target.id, await this.store.notes.readBytes(target.content))
+      target.production = { title: plan.title, coverText: plan.coverText, facts: plan.facts, outline: plan.outline,
+        characters: plan.characters, format: data.format, withImages: data.withImages, status: 'done', stage: 'done', current: true,
+        startedAt: request.createdAt, finishedAt: new Date().toISOString(), attemptId: request.id, fileRequestId: request.id,
+        article: target.body, aiVersion, acceptedSha256: expected.sha256, completionKey: resultKey,
+        sources: args.result.sources ?? [], ruleChecks: args.result.ruleChecks ?? [], preferenceVersions: data.preferenceVersions,
+        cover: asset({ prompt: plan.cover }, previous?.cover),
+        images: plan.images.map((row, i) => asset(row, previous?.images?.[i])),
+        shots: plan.shots.map((row, i) => asset(row, previous?.shots?.[i])) }
+      for (const row of Object.values(target.drafts ?? {})) row.current = false
+      if (['idea', 'outline'].includes(target.status)) target.status = 'draft'
+      current.status = 'accepted'
+      return { accepted: true, workId: target.id, sha256: expected.sha256 }
+    }, { expectedContent: args.expectedContent, resultKey, payloadHash, validateAcceptance: validate })
+    if (data.withImages && this.desk.nativeSessions) {
+      try { await this.desk.producer.startMedia(request.workId, request.id) }
+      catch (error) { result.mediaError = error.message }
+    }
+    return result
+  }
+
   /** @param {string} action - Skill action. @param {object} args - JSON input, with versions for registered edits. @returns {Promise<object>} Saved outcome or read result. */
   async execute(action, args = {}) {
     if (!args || typeof args !== 'object' || Array.isArray(args) || JSON.stringify(args).length > 4000000) throw fail('Provide a bounded JSON input object', 400)
@@ -156,6 +230,7 @@ export class SkillDesk {
     if (action === 'commit') return this.commit(args)
     if (action === 'insights') return computeInsights(await this.store.read())
     if (action === 'settings') return publicSettings(args.patch ? await this.desk.settings.update(args.patch) : await this.desk.settings.read())
+    if (action === 'manuscript') return this.store.manuscript(args)
     if (action === 'undo') return { label: await this.store.undoLast(args.id) }
     if (action === 'validate') {
       const state = await this.store.read()
@@ -164,10 +239,7 @@ export class SkillDesk {
       return this.store.notes.validate(work.content, work.id, 'work')
     }
     if (action === 'capture') {
-      const info = args.textOnly ? await harvestText(args.url) : await harvest(args.url)
-      if (args.textOnly) return info
-      return this.execute('ops', { operations: [{ op: 'add_item', kind: 'web', title: args.title ?? info.title ?? args.url,
-        body: args.note ?? info.description ?? '', url: info.url, source: info.siteName, tags: args.tags ?? [], language: args.language ?? 'und' }], resultId: args.resultId })
+      throw fail('Use llm-wiki to ingest sources and ops to register their references; the capture fetcher is retired', 410)
     }
     if (action === 'ops') {
       if (!Array.isArray(args.operations) || !args.operations.length || args.operations.length > 24

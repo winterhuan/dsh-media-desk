@@ -1,4 +1,5 @@
-// 点开灵感后的工作区：左边对话，右边是一张稿面。稿面的格子一开始就排好，同时开工，一点点长满。
+import { manuscriptVersion, captureUrl, readWorkSource } from './desk.js'
+// 作品会话、当前稿件与按需生成的视觉素材。
 import React from 'react'
 import { ChatPanel } from './chat.jsx'
 import { downloadCover } from './cover.js'
@@ -77,9 +78,9 @@ function ProgressCard({ production, live, settings }) {
   const steps = [
     { label: t('标题和封面字'), done: planned, active: !planned },
     { label: production.article ? t('{n} 字', { n: words, s: plural(words, '', 's') }) : t(production.format === 'article' ? '文章' : '脚本'), done: Boolean(production.article), active: planned && !production.article },
-    ...(ready ? [
-      { label: t('封面和配图 {done}/{total}', { done: count(visuals), total: visuals.length || 1 + (settings?.imageCount ?? 2) }), done: planned && visuals.length > 0 && !visuals.some(isBusy), active: visuals.some(isBusy) },
-      { label: t('分镜 {done}/{total}', { done: count(shots), total: shots.length || settings?.shotCount || 6 }), done: planned && shots.length > 0 && !shots.some(isBusy), active: shots.some(isBusy) },
+    ...(ready && planned ? [
+      { label: t('封面和配图 {done}/{total}', { done: count(visuals), total: visuals.length }), done: planned && visuals.length > 0 && !visuals.some(isBusy), active: visuals.some(isBusy) },
+      ...(shots.length ? [{ label: t('分镜 {done}/{total}', { done: count(shots), total: shots.length }), done: !shots.some(isBusy), active: shots.some(isBusy) }] : []),
     ] : []),
   ]
   return (
@@ -123,7 +124,8 @@ function IdeaCard({ item, live, settings, choices, onChoices }) {
   const production = item.production
   const running = production?.status === 'running'
   const styles = useDesk(s => s.state.styles ?? [])
-  const activeId = useDesk(s => s.state.activeStyleId)
+  const defaultStyleId = useDesk(s => s.state.activeStyleId)
+  const activeId = item.styleId === undefined ? defaultStyleId : item.styleId
   const withImages = choices.withImages
   const canStart = !production || !['running', 'done'].includes(production.status)
   const format = choices.format
@@ -131,6 +133,7 @@ function IdeaCard({ item, live, settings, choices, onChoices }) {
     <div className="md-idea-card">
       <span className="md-idea-label">{t('灵感')} · {fmtDate(item.createdAt)}</span>
       <AutoText key={item.id} className="md-idea-text" label={t('灵感')} value={item.title} content={item.content} disabled={running || item.content && item.content.status !== 'ready'} onCommit={(title, version) => dispatchOps([{ op: 'update_item', id: item.id, title }], { label: t('修改灵感'), silent: true, expectedContent: version ? { [item.id]: version } : {} })} />
+      {item.captureStatus ? <p className="md-idea-hint" role="status">{t(item.captureStatus === 'complete' ? '来源已保存' : item.captureStatus === 'failed' ? '摄取未完成' : '摄取任务已发送，请查看助手')}{item.captureError ? ` · ${item.captureError}` : ''}{item.captureStatus === 'failed' ? <button type="button" onClick={() => captureUrl(item.url, { id: item.id })}>{t('重试摄取')}</button> : null}</p> : null}
       <IdeaBody item={item} disabled={running || Boolean(item.content && item.content.status !== 'ready')} />
       {!running ? (
         <div className="md-style-pick" role="radiogroup" aria-label={t('体裁')}>
@@ -146,8 +149,8 @@ function IdeaCard({ item, live, settings, choices, onChoices }) {
       {!running && production?.status === 'done' && (production.format ?? 'script') !== format ? <p className="md-idea-hint">{t('这篇是按另一种体裁写的，重新成稿后生效。')}</p> : null}
       {!running ? (
         <label className="md-style-pick is-follow">
-          <span>{t('风格')}</span>
-          <select aria-label={t('风格')} value={activeId ?? ''} onChange={e => dispatchOps([{ op: 'set_style', id: e.target.value || null }], { label: t('切换风格'), silent: true })}>
+          <span>{t('本作品风格')}</span>
+          <select aria-label={t('风格')} value={activeId ?? ''} onChange={e => dispatchOps([{ op: 'update_item', id: item.id, styleId: e.target.value || null }], { label: t('切换风格'), silent: true })}>
             <option value="">{t('默认')}</option>
             {styles.some(style => !style.preset) ? <optgroup label={t('我的风格')}>{styles.filter(style => !style.preset).map(style => <option key={style.id} value={style.id}>{styleIcon(style)} {style.name}</option>)}</optgroup> : null}
             {STYLE_CATEGORIES.map(name => <optgroup key={name} label={t(name)}>{styles.filter(style => style.preset && style.category === name).map(style => <option key={style.id} value={style.id}>{styleIcon(style)} {style.name}</option>)}</optgroup>)}
@@ -219,7 +222,7 @@ function HeroTile({ item, onView, choices }) {
       onSubmit: values => runProduce(item.id, { ...choices, withImages: values.withImages }),
     },
   })
-  const figures = images.length ? images : [null, null].slice(0, settings?.imageCount ?? 2)
+  const figures = images
   return (
     <section className={`md-tile md-tile-hero ${running ? 'is-running' : ''}`}>
       <div className="md-hero-copy">
@@ -253,7 +256,7 @@ function HeroTile({ item, onView, choices }) {
         {production?.savedAt ? <IconButton icon="folder" label={t('打开保存的文件夹')} onClick={() => revealSaved(item.id)} /> : null}
         {done ? <IconButton icon="refresh" label={t('重新成稿')} onClick={again} /> : null}
         <IconButton icon="gear" label={t('设置')} onClick={() => setDesk({ settingsOpen: true })} />
-        <IconButton icon="trash" label={t('删除这条灵感')} onClick={() => {
+        <IconButton icon="trash" label={t('从工作台移除（保留 Wiki 文件）')} onClick={() => {
           dispatchOps([{ op: 'delete_item', id: item.id }], { label: t('删除《{title}》', { title: item.title.slice(0, 10) }) })
           closeItem()
         }} />
@@ -400,7 +403,7 @@ function ArticleTile({ item, open, onToggle, onView, tileRef }) {
           </>
         ) : null}
       </header>
-      {content ? <div className="md-note-reference"><span title={content.notesRoot}>{content.relativePath}</span><span>{t('版本 {n}', { n: content.revision })}</span>
+      {content ? <div className="md-note-reference"><span title={content.notesRoot}>{content.relativePath}</span><span>{t('保存在 Wiki')}</span>
         {Object.values(item.otherLang ?? {}).some(variant => variant.content) ? <select aria-label={t('作品语言')} value={content.language} disabled={saving || Boolean(editor) || running || !ready} onChange={async event => {
           setSaving(true)
           try { await selectWorkLanguage(item.id, event.target.value, content) } catch (error) { toast(error.message, { error: true }) }
@@ -426,6 +429,7 @@ function ArticleTile({ item, open, onToggle, onView, tileRef }) {
       ) : content ? ready && <p className="md-note-status md-muted">{t('正文为空，点击直接修改开始写作')}</p> : (
         <div className={`md-skeleton ${running ? '' : 'is-still'}`} aria-hidden="true">{Array.from({ length: 12 }, (_, i) => <i key={i} />)}</div>
       )}
+      <ManuscriptDetails item={item} />
       {production?.ruleChecks?.length ? <details className="md-rule-evidence md-note-status">
         <summary>{t('生成时的规则自检：{n} 条', { n: production.ruleChecks.length })}</summary>
         {production.ruleChecks.map(check => <p key={check.id}>{t(check.status === 'pass' ? '符合：{reason}' : '不适用：{reason}', { reason: check.reason })}</p>)}
@@ -595,18 +599,56 @@ function Sheet({ item, choices }) {
   })
   return (
     <div className="md-sheet">
-      <div className={`md-bento ${open ? 'has-open' : ''}`} ref={bento}>
+      <div className={`md-bento ${item.production?.shots?.length ? '' : 'without-shots'} ${open ? 'has-open' : ''}`} ref={bento}>
         <HeroTile item={item} onView={setViewing} choices={choices} />
         <section {...tile('article')}>
           <ArticleTile item={item} open={open === 'article'} onToggle={() => toggle('article')} onView={setViewing} tileRef={articleRef} />
         </section>
-        <section {...tile('shots')}>
-          <ShotsTile item={item} count={settings?.shotCount ?? 6} open={open === 'shots'} onToggle={() => toggle('shots')} onView={setViewing} />
-        </section>
+        {item.production?.shots?.length ? <section {...tile('shots')}>
+          <ShotsTile item={item} count={item.production.shots.length} open={open === 'shots'} onToggle={() => toggle('shots')} onView={setViewing} />
+        </section> : null}
       </div>
       {viewing ? <Viewer item={item} target={viewing} onChange={setViewing} onClose={() => setViewing(null)} /> : null}
     </div>
   )
+}
+
+function ManuscriptDetails({ item }) {
+  const [preview, setPreview] = React.useState(null)
+  const [sourcePreview, setSourcePreview] = React.useState(null)
+  const [busy, setBusy] = React.useState(false)
+  const [error, setError] = React.useState(null)
+  const open = async version => {
+    setBusy(true); setError(null)
+    try { setPreview({ ...await manuscriptVersion(item.id, version), version }) }
+    catch (cause) { setError(cause.message) } finally { setBusy(false) }
+  }
+  const restore = async () => {
+    setBusy(true); setError(null)
+    try { await manuscriptVersion(item.id, preview.version, true); setPreview(null) }
+    catch (cause) { setError(cause.message) } finally { setBusy(false) }
+  }
+  const readSource = async (index, review = false) => {
+    setError(null)
+    try { setSourcePreview(await readWorkSource(item.id, index, review)) } catch (cause) { setError(cause.message) }
+  }
+  const sources = (item.noteMetadata?.sources ?? item.production?.sources ?? []).map((source, index) => ({ source, index })).filter(({ source }) => source.title || source.label || source.reference || source.url)
+  const media = [item.production?.cover, ...item.production?.images ?? [], ...item.production?.shots ?? []].filter(Boolean)
+  const selected = media.filter(row => row.status !== 'skipped')
+  return <div className="md-note-status">
+    {item.production?.completionKey ? <p role="status">{t(item.production.acceptedSha256 === item.content?.sha256 ? '正文已完成' : '改稿已保存')}{selected.length ? ` · ${t('图片完成 {done}/{total}', { done: selected.filter(row => row.status === 'done').length, total: selected.length })}` : ''}</p>
+      : item.body && <p>{t('草稿已保存')}</p>}
+    {sources.length ? <details><summary>{t('参考资料（{n}）', { n: sources.length })}</summary>{sources.map(({ source, index }) => <p key={index}>{source.title || source.label || source.url}<br />{source.reference ? <button type="button" className="md-link-btn" onClick={() => readSource(index)}>{t('查看 Wiki 来源')}</button> : null}{/^https?:\/\//.test(source.url ?? '') ? <> · <a href={source.url} target="_blank" rel="noreferrer">{t('原链接')}</a></> : null}{source.limitations ? <><br />{source.limitations}</> : null}</p>)}</details> : null}
+    {item.reviewPath ? <button type="button" className="md-link-btn" onClick={() => readSource(null, true)}>{t('查看 Wiki 复盘')}</button> : null}
+    {sourcePreview ? <details open><summary>{sourcePreview.path}</summary><textarea readOnly rows={8} aria-label={t('Wiki 来源正文')} value={sourcePreview.text} /></details> : null}
+    {error ? <p role="alert">{error}</p> : null}
+    {item.production?.aiVersion || item.previousVersion ? <details><summary>{t('稿件版本')}</summary>
+      <p>{t('当前稿可直接编辑；恢复版本只替换正文')}</p>
+      {item.production?.aiVersion ? <button type="button" className="md-btn is-small" disabled={busy} onClick={() => open('original')}>{t('查看本次 AI 原稿')}</button> : null}
+      {item.previousVersion ? <button type="button" className="md-btn is-small" disabled={busy} onClick={() => open('previous')}>{t('查看重新成稿前的上一稿')}</button> : null}
+      {preview ? <><textarea readOnly rows={8} aria-label={t('保留稿件')} value={preview.body} /><button type="button" className="md-btn is-small" disabled={busy || item.production?.status === 'running'} onClick={restore}>{t('用此版本替换当前正文')}</button></> : null}
+    </details> : null}
+  </div>
 }
 
 const DONE_SUGGESTIONS = ['标题再短一点', '语气轻松一点', '开场再抓人一点', '封面大字更有冲击力']
@@ -678,7 +720,7 @@ export function Studio({ openSession, retainSession, SessionProvider, renderSlot
           head={(
             <>
               <IconButton icon="chevL" label={t('返回灵感')} onClick={closeItem} />
-              <h2>{t('成稿')}</h2>
+              <h2>{t('作品助手')} · {item.title}</h2>
               <span style={{ flex: 1 }} />
               <NativeSessionButton workId={item.id} openSession={openSession} />
             </>

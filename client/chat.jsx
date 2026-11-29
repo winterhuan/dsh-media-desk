@@ -69,6 +69,6 @@ export function NativeConversation({ useSession, useConversation, renderFactoryS
 /** The global assistant has a Session separate from every work. */
 export function ChatDock(props) {
   return <aside className="md-dock" aria-label={t('对话助手')}>
-    <ChatPanel {...props} head={<><h2>{t('助手')}</h2><span className="md-grow" /><IconButton icon="close" label={t('收起对话')} onClick={() => setDesk({ dockOpen: false })} /></>} />
+    <ChatPanel {...props} head={<><h2>{t('工作台助手')}</h2><span className="md-grow" /><IconButton icon="close" label={t('收起对话')} onClick={() => setDesk({ dockOpen: false })} /></>} />
   </aside>
 }

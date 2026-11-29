@@ -1,6 +1,6 @@
 // 通用小组件：图标、按钮、对话框、提示。
 import React from 'react'
-import { getDesk, setDesk, undo, useDesk } from './desk.js'
+import { getDesk, setDesk, useDesk } from './desk.js'
 import { t } from './i18n.js'
 
 const PATHS = {
@@ -170,9 +170,7 @@ export function Toast() {
   if (!toast) return null
   return (
     <div key={toast.key} className={`md-toast ${toast.error ? 'is-error' : ''}`} role={toast.error ? 'alert' : 'status'}>
-      {toast.undo ? <Icon name="check" size={14} /> : null}
       <span>{toast.text}</span>
-      {toast.undo ? <button type="button" onClick={() => undo(toast.undoId)}>{t('撤销')}</button> : null}
     </div>
   )
 }

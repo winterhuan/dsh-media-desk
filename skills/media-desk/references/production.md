@@ -8,17 +8,19 @@ Read writing preferences before planning. Research the relevant Wiki with llm-wi
 
 按证据展开机制、权衡与限制；参数、引用和实验结论要能回到来源。翻译引用标明意译，不冒充原话；缺失信息保留未知，不虚构个人实测或经历。标题与篇幅遵循本次请求、体裁及适用偏好。
 
-策划包含标题、关键事实、论述结构和来源。需要图片时附封面、配图或分镜画面要求，写清正文对应位置；需要口播时附景别、画面、台词、时长和统一人物设定。图片数量沿用本次选择，文字稿也可保留画面规划供之后制作。
+策划包含标题、关键事实、论述结构和来源。需要图片时附封面、配图或分镜画面要求，写清正文对应位置；需要口播时附景别、画面、台词、时长和统一人物设定。图片数量根据内容和本次明确要求决定，上限以工具定义为准；文章通常使用封面和插图，脚本按需要安排分镜，文字稿也可保留画面规划供之后制作。
 
 ## 成稿与自检
 
 Write a complete Markdown article in natural paragraphs, or a spoken script with one sentence per line, based on the plan, facts and sources. Use this task's recorded writing preferences. Check every enabled rule and fix violations before delivery.
 
-Agent 直接写入当前正文文件。每条规则记录适用或不适用的判断及具体段落依据，不能把发现的违规留给用户修复。事实、引用与来源另行核对；完整结构和合法字段不证明语义正确。完成后运行文件校验，修复错误，再报告文件与完成状态。
+沿 llm-wiki 的写作指引按需读取 chinese-article-writer 或用户指定写作技能，保留作品体裁；局部修改不重走整篇研究。不默认叠加多套写作技能。研究、写作与选定媒体连续推进，仅缺关键定位时追问。
+
+Agent 直接写入当前正文文件。每条规则记录适用或不适用的判断及具体段落依据，不能把发现的违规留给用户修复。事实、引用与来源另行核对；完整结构和合法字段不证明语义正确。完成后运行文件校验，修复错误，再读取写后版本。用 media_desk_complete 提交 requestId、expectedContent、plan 与 result.sources/ruleChecks；标题及来源必须与文件一致，不提交正文副本。独立模式使用 commit source:file，见 plugin-adapter.md。完成回执立即生效，不依赖最后一条回复成功；没有回执的文件保留为草稿。首次接受固定 AI 原稿，后续编辑不更换它。
 
 ## 图片与分镜
 
-用户需要图片时，将封面、配图和分镜要求交给全局 [image-generation](../../image-generation/SKILL.md)。Media Desk 提供用途、正文对应关系和素材身份，生图技能执行生成或编辑并检查实际图像。
+插件制作由完成接口提交媒体计划，运行时调度共用生图执行器，Agent 不重复生成。独立图片任务或用户要求修改图片时，将画面要求交给全局 [image-generation](../../image-generation/SKILL.md)。Media Desk 提供用途、正文对应关系和素材身份，生图技能执行生成或编辑并检查实际图像。
 
 - 封面有明确主体与构图，底部留出标题空间，默认无文字、无 logo。
 - 配图对应文章机制或场景，保持统一视觉语言。

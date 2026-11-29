@@ -39,9 +39,9 @@ export function apply(ctx, config) {
       const start = events.findLast(event => event.type === 'turn/start')
       if (!start) throw new Error('The native model fixture requires the current durable turn')
       const turn = events.filter(event => event.seq >= start.seq)
-      const input = turn.findLast(event => event.type === 'user/message' && /MD_FIXTURE_\w+|Media Desk stage/.test(textOf(event.data)))
+      const input = turn.findLast(event => event.type === 'user/message' && /MD_FIXTURE_\w+|Media Desk stage|Media Desk production|ingest this link now/.test(textOf(event.data)))
       const inputText = input ? textOf(input.data) : ''
-      const marker = /MD_FIXTURE_\w+/.exec(inputText)?.[0] ?? (inputText.includes('Media Desk stage') ? 'MD_STAGE_' + /\((\w+)\)/.exec(inputText)?.[1] : null)
+      const marker = /MD_FIXTURE_\w+/.exec(inputText)?.[0] ?? (inputText.includes('ingest this link now') ? 'MD_CAPTURE' : inputText.includes('Media Desk production') ? 'MD_PRODUCTION' : inputText.includes('Media Desk stage') ? 'MD_STAGE_' + /\((\w+)\)/.exec(inputText)?.[1] : null)
       const recipe = config.recipes?.[marker] ?? { calls: [], reply: 'Native Session fixture completed.' }
       // Compaction can replace projected messages and append old result updates inside this turn.
       const calls = turn.filter(event => event.type === 'tool/call')

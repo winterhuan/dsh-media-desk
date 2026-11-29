@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { fileURLToPath } from 'node:url'
-import { nativeRuntime } from './fixtures/native-runtime.js'
+import { legacyRuntime as nativeRuntime } from './fixtures/legacy-runtime.js'
 import { inspectRuntime } from './fixtures/inspector.js'
 
 const execute = promisify(execFile)
@@ -473,7 +473,7 @@ test('读时语言迁移保留原语言与外部修改，重叠迟到写入在�
   assert.equal(english.body, 'The English accepted production.\n')
   assert.equal(english.otherLang.zh.content.language, 'zh')
   const backups = (await runtime.host('notes/migrations')).value.migrations
-  assert.equal(await readFile(join(backups[0].path, 'state.json'), 'utf8'), original)
+  assert.ok((await Promise.all(backups.map(row => readFile(join(row.path, 'state.json'), 'utf8')))).includes(original))
   const path = join(english.content.notesRoot, english.content.relativePath)
   await writeFile(path, (await readFile(path, 'utf8')).replace('The English accepted production.', 'An external English version to preserve.'))
   const client = await inspectRuntime(t, runtime)
@@ -498,7 +498,7 @@ test('读时语言迁移保留原语言与外部修改，重叠迟到写入在�
   await assert.rejects(readFile(runtime.telemetryPath), { code: 'ENOENT' })
 })
 
-test('迁移后删除与撤销保留已创作字段和主文件，不能恢复旧运行阶段或降低版本', { timeout: 180000 }, async t => {
+test('迁移后移除登记保留主文件和媒体，旧撤销入口明确拒绝', { timeout: 180000 }, async t => {
   const runtime = await nativeRuntime(t)
   const data = join(runtime.home, 'media-desk')
   await mkdir(data)
@@ -518,19 +518,10 @@ test('迁移后删除与撤销保留已创作字段和主文件，不能恢复�
   const saved = JSON.parse(await readFile(join(data, 'state.json'), 'utf8'))
   assert.equal(JSON.stringify(saved.notesUndo).includes('retired-runtime-attempt'), false)
   assert.equal(JSON.stringify(saved.notesUndo).includes('"revision"'), false)
-  const undone = await runtime.host('undo', { id: removed.value.undoId })
-  assert.equal(undone.status, 200, JSON.stringify(undone.value))
-  const restored = undone.value.state.items.find(row => row.id === work.id)
-  assert.equal(restored.production.title, 'Retain the authored title')
-  assert.equal(restored.production.coverText, 'Retain cover words')
-  assert.equal(restored.production.cover.src, work.production.cover.src)
-  assert.match(restored.production.cover.src, /^media-desk\/media\//)
-  assert.equal(restored.production.status, undefined)
-  assert.equal(restored.production.stage, undefined)
-  assert.equal(restored.production.attemptId, undefined)
-  assert.equal(restored.production.startedAt, undefined)
-  assert.equal(restored.body, work.body)
-  assert.ok(restored.content.revision > work.content.revision)
+  const undone = await runtime.host('undo', {})
+  assert.equal(undone.status, 410)
+  assert.equal((await runtime.host('state')).value.state.items.some(row => row.id === work.id), false)
+  assert.equal((await readFile(join(work.content.notesRoot, work.content.relativePath), 'utf8')).split('---\n\n')[1], work.body)
   await assert.rejects(readFile(runtime.telemetryPath), { code: 'ENOENT' })
 })
 
@@ -596,7 +587,7 @@ test('多语言迁移在首次实际发布后终止，冷恢复及重试复用�
   const backups = (await runtime.host('notes/migrations')).value.migrations
   assert.equal(backups.length, 1)
   assert.equal(backups[0].verified, true)
-  assert.equal(await readFile(join(backups[0].path, 'state.json'), 'utf8'), original)
+  assert.ok((await Promise.all(backups.map(row => readFile(join(row.path, 'state.json'), 'utf8')))).includes(original))
   assert.equal((await runtime.host('notes/retry', { id: record.id })).value.acceptance.id, record.id)
   await assert.rejects(readFile(runtime.telemetryPath), { code: 'ENOENT' })
 })

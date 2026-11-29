@@ -186,7 +186,7 @@ export class Producer {
     if (this.closing) throw Object.assign(new Error(tr('Media Desk 正在关闭，请稍后重试')), { status: 503 })
     if (format !== undefined && !['script', 'article'].includes(format)) throw Object.assign(new Error(tr('体裁须为脚本或文章')), { status: 400 })
     if (withImages !== undefined && typeof withImages !== 'boolean') throw Object.assign(new Error(tr('请选择是否生成图片')), { status: 400 })
-    const stage = await this.native.request('plan', id, stageInstructions('plan'), { producer: true, data: { format, withImages } })
+    const stage = await this.native.request('production', id, 'Use media-desk references/production.md. Research with llm-wiki, write the registered file, validate it, then complete it with media_desk_complete. Media is scheduled by the plugin after completion.', { producer: true, data: { format, withImages } })
     return !stage.reused
   }
 
@@ -218,7 +218,7 @@ export class Producer {
     for (const key of ['title', 'coverText', 'cover']) if (typeof raw[key] !== 'string' || !raw[key].trim()) errors.push(`${key}: required nonempty string${key === 'cover' ? ' containing the cover image prompt' : ''}`)
     for (const key of ['facts', 'outline', 'images', 'shots']) if (!Array.isArray(raw[key])) errors.push(`${key}: required array`)
     for (const [key, max] of [['facts', 8], ['outline', 6]]) if (Array.isArray(raw[key]) && raw[key].length > max) errors.push(`${key}: at most ${max} entries; received ${raw[key].length}`)
-    for (const [key, count] of [['images', settings.imageCount], ['shots', settings.shotCount]]) if (Array.isArray(raw[key]) && raw[key].length !== count) errors.push(`${key}: exactly ${count} entries required; received ${raw[key].length}`)
+    for (const [key, count] of [['images', settings.imageCount], ['shots', settings.shotCount]]) if (Array.isArray(raw[key]) && (settings.flexible ? raw[key].length > count : raw[key].length !== count)) errors.push(`${key}: ${settings.flexible ? "at most" : "exactly"} ${count} entries required; received ${raw[key].length}`)
     if (Array.isArray(raw.images) && raw.images.some(row => !row || typeof row.prompt !== 'string' || !row.prompt.trim())) errors.push('images: each entry requires a nonempty prompt string')
     if (Array.isArray(raw.shots) && raw.shots.some(row => !row || typeof row.prompt !== 'string' || !row.prompt.trim() || typeof row.voice !== 'string' || !Number.isFinite(row.seconds))) errors.push('shots: each entry requires a nonempty prompt string, voice string and numeric seconds')
     if (errors.length) bad('Invalid plan: ' + errors.join('; ') + '. Correct these fields and resubmit the same stageId. Counts use the frozen stage.settings returned by media_desk_read, including when imageReady is false.')
@@ -238,6 +238,44 @@ export class Producer {
       shots: plan.shots.map(row => ({ ...row, status: initial })), preferenceVersions: stage.data.preferenceVersions,
       requestedModel: stage.requestedModel, actualModels: stage.actualModels }
     delete item.production.skillResultId
+  }
+
+  /** Schedule only unrendered assets of an accepted file completion. */
+  async startMedia(id, attemptId) {
+    if (this.jobs.has(id)) return
+    const settings = await this.settings.read()
+    if (!this.ready(settings) || this.jobs.has(id)) return
+    const job = { controller: new AbortController(), attemptId }
+    this.jobs.set(id, job)
+    let targets = []
+    try {
+      await this.store.mutate('准备图片', state => {
+        const production = state.items.find(row => row.id === id)?.production
+        if (this.closing || !production || production.status === 'cancelled' || production.attemptId !== attemptId || !production.withImages || !production.completionKey) return
+        targets = ['cover', ...production.images.map((_, i) => 'image:' + i), ...production.shots.map((_, i) => 'shot:' + i)]
+          .filter(target => assetAt(production, target)?.status === 'skipped')
+        for (const target of targets) assetAt(production, target).status = 'pending'
+      })
+    } catch (error) { if (this.jobs.get(id) === job) this.jobs.delete(id); throw error }
+    if (!targets.length) { if (this.jobs.get(id) === job) this.jobs.delete(id); return }
+    let next = 0
+    const worker = async () => {
+      while (next < targets.length && !job.controller.signal.aborted) {
+        const target = targets[next++]
+        try { await (await this.regenerate(id, target))?.completion }
+        catch (error) {
+          await this.patch(id, production => {
+            if (production.attemptId === attemptId) Object.assign(assetAt(production, target), { status: 'failed', error: error.message })
+          })
+        }
+      }
+    }
+    const tasks = Array.from({ length: Math.min(CONCURRENCY, targets.length) }, () => this.launch(worker, id))
+    this.launch(async () => {
+      await Promise.allSettled(tasks)
+      if (this.jobs.get(id) === job) this.jobs.delete(id)
+      await this.complete(id, { attemptId })
+    }, id)
   }
 
   async nativeAccepted(stage) {
@@ -296,16 +334,16 @@ export class Producer {
   }
 
   async nativeEnded(stage) {
-    if (!['plan', 'article'].includes(stage.kind)) return
+    if (!['plan', 'article', 'production'].includes(stage.kind)) return
     const state = await this.store.read()
     const row = state.nativeRequests?.find(row => row.id === stage.id)
     if (row?.status === 'accepted') return
     await this.patch(stage.workId, production => {
-      if (stage.kind === 'article' && stage.data.planId !== production.attemptId || stage.kind === 'plan' && stage.id !== production.attemptId) return
+      if (stage.kind === 'article' && stage.data.planId !== production.attemptId || ['plan', 'production'].includes(stage.kind) && stage.id !== production.attemptId) return
       production.status = production.article ? 'partial' : row?.status ?? 'failed'
       production.error = row?.error
     })
-    await this.complete(stage.workId, { attemptId: stage.kind === 'plan' ? stage.id : stage.data.planId })
+    await this.complete(stage.workId, { attemptId: stage.kind === 'article' ? stage.data.planId : stage.id })
   }
 
   /** Reconcile the selected attempt's accepted article with settled media; recovery never resumes external work. */
@@ -320,11 +358,12 @@ export class Producer {
       const next = languageAt(draft.items.find(row => row.id === id), language)?.production
       if (!next || (next.attemptId ?? null) !== (expectedAttempt ?? null) || next.nativeStageId !== production.nativeStageId || next.skillResultId !== production.skillResultId) return false
       const article = draft.nativeRequests?.find(row => row.id === next.nativeStageId && row.kind === 'article' && row.data.planId === next.attemptId)
-      const accepted = article?.status === 'accepted' && draft.receipts?.some(row => row.resultKey === 'stage:' + article.id)
+      const accepted = next.completionKey && draft.receipts?.some(row => row.resultKey === next.completionKey)
+        || article?.status === 'accepted' && draft.receipts?.some(row => row.resultKey === 'stage:' + article.id)
         || !next.attemptId && next.skillResultId && draft.receipts?.some(row => row.resultKey === 'skill:' + next.skillResultId)
       if (recover && (!accepted || ['cancelled', 'failed'].includes(next.status))) return false
-      const pendingText = draft.nativeRequests?.some(row => row.workId === id && ['plan', 'article'].includes(row.kind)
-        && (row.kind === 'plan' ? row.id : row.data.planId) === next.attemptId && ['pending', 'running', 'waiting', 'candidate', 'save-failed'].includes(row.status))
+      const pendingText = draft.nativeRequests?.some(row => row.workId === id && ['plan', 'article', 'production'].includes(row.kind)
+        && (row.kind === 'article' ? row.data.planId : row.id) === next.attemptId && ['pending', 'running', 'waiting', 'candidate', 'save-failed'].includes(row.status))
       const assets = [next.cover, ...next.images ?? [], ...next.shots ?? []].filter(Boolean)
       if (pendingText || assets.some(row => ['pending', 'running'].includes(row.status))) return false
       if (next.status === 'cancelled' || next.status === 'interrupted' && !recover) return false
@@ -403,18 +442,24 @@ export class Producer {
       if (!production || !assetAt(production, target)) throw Object.assign(new Error(tr('找不到这张图')), { status: 404 })
       await this.patch(id, (next) => {
         controller.signal.throwIfAborted()
-        if (next.attemptId === production.attemptId) assetAt(next, target).status = 'running'
+        if (next.attemptId !== production.attemptId) return
+        if (next.status === 'cancelled') {
+          if (!next.completionKey) throw Object.assign(new Error(tr('成稿已取消，请重新开始')), { status: 409 })
+          next.status = 'partial'
+        }
+        assetAt(next, target).status = 'running'
       })
       const completion = this.launch(() => this.renderAsset(id, target, settings, controller.signal, production.attemptId), id)
       const done = () => { release(); this.launch(() => this.complete(id, { attemptId: production.attemptId }), id) }
       completion.then(done, done)
+      return { completion }
     } catch (error) { release(); throw error }
   }
 
   /** Recover accepted article/media outcomes and mark unfinished work without restarting it. */
   async settleAll() {
     const state = await this.store.read()
-    for (const item of state.items) if (['running', 'interrupted'].includes(item.production?.status)) {
+    for (const item of state.items) if (['running', 'interrupted'].includes(item.production?.status) || [item.production?.cover, ...item.production?.images ?? [], ...item.production?.shots ?? []].some(row => ['pending', 'running'].includes(row?.status))) {
       await this.settle(item.id)
       await this.complete(item.id, { recover: true, attemptId: item.production.attemptId })
     }

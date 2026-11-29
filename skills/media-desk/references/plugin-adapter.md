@@ -7,7 +7,7 @@ node /absolute/media-desk-package/scripts/media-desk.mjs read --mode standalone 
 node /absolute/media-desk-package/scripts/media-desk.mjs commit --mode plugin --input /absolute/commit.json --login-log /absolute/live.log
 ```
 
-默认 home 为 DSH_HOME 或 ~/.dsh/profiles/media/data，Wiki 为 WIKI_PATH 或 ~/wiki。本机日常 plugin 的地址为 http://127.0.0.1:3085。认证从指定实时日志或 MEDIA_DESK_LOGIN_URL 读取，令牌不写入输出。不同 profile 显式传 URL 和日志。auto 在可认证 Host 上运行；显式 home 选择离线数据，不自动切去另一 profile。旧发布包不含 skill 接口时报版本缺口，不绕开校验。
+默认 home 为 DSH_HOME 或 ~/.dsh/profiles/media/data，Wiki 为 WIKI_PATH 或 ~/wiki。本机日常 plugin 使用 web profile；地址以当前服务配置为准。认证从指定实时日志或 MEDIA_DESK_LOGIN_URL 读取，令牌不写入输出。不同 profile 显式传 URL 和日志。auto 在可认证 Host 上运行；显式 home 选择离线数据，不自动切去另一 profile。旧发布包不含 skill 接口时报版本缺口，不绕开校验。
 
 所有输入是 JSON 对象。大结果保存到私有 resultFile；需要完整对象时读取该文件。--out 必须为尚未存在的路径。
 
@@ -16,11 +16,10 @@ node /absolute/media-desk-package/scripts/media-desk.mjs commit --mode plugin --
 | read | {kind:"works"}；{kind:"work",id}；kind 也可 preferences、metrics、people、requests |
 | ops | {operations:[{op:...,id,...}],expectedContent:{[id]:{revision,sha256}},expectedPreferences?:{"style:<id>"或"rule:<id>":{revision,sha256}},resultId?,label?} |
 | begin | {id,requestId,format:"article"或"script",withImages?}，返回 request 与冻结 preferences |
-| commit | {requestId,plan:{...},result:{article,sources,ruleChecks},engine?} |
+| commit | {source:"file",requestId,expectedContent:{[id]:{revision,sha256}},plan:{...},result:{sources,ruleChecks}}；旧 JSON 正文提交仅兼容既有调用 |
 | rules | {result:{rules:[{name,rule,evidence,scope,before?,after?,relatedRuleId?}]},learningSource?,resultId?} |
 | style | {result:{name,summary,tone,sentences,opening,structure,logic,story,flow,words,avoid,samples},sourceUrls?,sampleMaterial?,resultId?} |
 | cancel | {requestId}，取消尚未接受的独立制作请求 |
-| capture | {url,title?,note?,tags?,language?,textOnly?}，textOnly 只读网页全文 |
 | upload | {file:"绝对路径"}，返回 media.src 与 kind |
 | asset | {id,target:"cover"或"image:0"或"shot:0",file:"本地图像",expectedContent,renderId?} |
 | redraw | {id,target}，使用已配置图片服务；离线不调用仅在 Host 注册的订阅工具 |
@@ -28,7 +27,8 @@ node /absolute/media-desk-package/scripts/media-desk.mjs commit --mode plugin --
 | export | {id,directory?,expectedContent} |
 | settings | {} 读取公开配置；{patch:{voice?,image?,imageCount?,shotCount?,generateImages?,language?,exportDir?}} 更新 |
 | insights / recovery | {} |
-| undo / validate | {id} |
+| validate | {id} |
+| manuscript | {id,version:"original"或"previous",restore?,expectedContent?}，恢复前读取当前版本 |
 | retry | {kind:"notes"或"media",id} |
 | version / resolve | {id?,workId?,relativePath?,sha256?,choice?}，按 recovery 返回的身份与版本填写 |
 | register | {id,language,relativePath} |
@@ -46,3 +46,5 @@ ops 支持现有 add/update/delete_item、save_draft、update_production、sched
 当前作品位于 notes/works/<标题>.md，frontmatter 保留 format:1、kind:work、id、title、createdAt、updatedAt、language、tags、sources；材料在 materials，风格和规则在 preferences，固定原稿在 .media-desk/history。通过共用内核保存，插件业务引用、媒体登记、历史与索引同时更新，不需要手动扫描或导入。
 
 同一 home 的插件直接续用；迁往另一个 home 时使用现有备份/迁移流程，不能只复制 Markdown 后宣称人物、排期、规则状态和媒体引用都已迁移。独立模式与 plugin 模式只有执行载体不同，作品数据格式相同。
+
+全局 undo 与旧 capture 抓取已退役，旧请求返回明确错误。摄取使用 llm-wiki；正文恢复使用 manuscript。

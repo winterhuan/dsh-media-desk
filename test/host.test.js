@@ -3,7 +3,7 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { assertPublicUrl, harvest, harvestText } from '../src/harvest.js'
+import { assertPublicUrl } from '../skills/image-generation/scripts/public-url.mjs'
 import { activeStyle, normalizeStyle, stylePrompts, styleToVoice } from '../src/style.js'
 import { migrateState } from '../src/seed.js'
 import { requestRejection } from '../src/host.js'
@@ -61,15 +61,15 @@ test('clear_samples 清空示例但保留用户内容', () => {
   assert.equal(state.metrics.length, 0)
 })
 
-test('Store 持久化、撤销，并能感知另一进程的写入', async () => {
+test('Store 持久化、拒绝旧撤销，并能感知另一进程的写入', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'media-desk-'))
   try {
     const a = new Store(dir)
     const before = (await a.read()).items.length
     await a.mutate('add', s => applyOps(s, [{ op: 'add_item', title: '新灵感' }]))
     assert.equal((await a.read()).items.length, before + 1)
-    assert.equal(await a.undoLast(), 'add')
-    assert.equal((await a.read()).items.length, before)
+    await assert.rejects(a.undoLast(), { code: 'notes/undo-retired' })
+    assert.equal((await a.read()).items.length, before + 1)
 
     const b = new Store(dir)
     await b.mutate('b', s => applyOps(s, [{ op: 'add_item', title: '来自桌面端' }]))
@@ -120,17 +120,6 @@ test('assertPublicUrl 拒绝本机和内网地址', async () => {
   }
 })
 
-test('harvest 解析元信息，并拦截跳转到内网', async () => {
-  const page = '<html><head><title>备用标题</title><meta property="og:title" content="主页 &amp; 档案"><meta name="description" content="粉丝 1.2万"><meta property="og:image" content="/a.jpg"></head></html>'
-  const ok = async () => new Response(page, { headers: { 'content-type': 'text/html' } })
-  const info = await harvest('https://93.184.216.34/u', ok)
-  assert.equal(info.title, '主页 & 档案')
-  assert.equal(info.image, 'https://93.184.216.34/a.jpg')
-  assert.equal(info.followers, 12000)
-
-  const redirect = async () => new Response(null, { status: 302, headers: { location: 'http://127.0.0.1/admin' } })
-  await assert.rejects(harvest('https://93.184.216.34/u', redirect), /本机|内网/)
-})
 
 const PNG = Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex')
 const IMAGE = { baseUrl: 'https://img.example/v1', model: 'm', apiKey: 'secret-key-1234', size: '1536x1024', quality: '', extra: '{"output_format":"jpeg"}' }
@@ -332,15 +321,6 @@ test('风格预设：旧模板换成新预设，清空示例也不会删预设',
   assert.equal(state.activeStyleId, 'preset_travel')
 })
 
-test('harvestText 抽出正文，去掉脚本和导航', async () => {
-  const page = '<html><head><title>标题</title><style>x{}</style></head><body><nav>导航内容不要这段内容</nav><script>var a=1</script><p>这是第一段正文内容，足够长。</p><div>这是第二段&amp;正文内容，足够长。</div></body></html>'
-  const { text, title } = await harvestText('https://93.184.216.34/a', async () => new Response(page, { headers: { 'content-type': 'text/html' } }))
-  assert.equal(title, '标题')
-  assert.match(text, /第一段正文/)
-  assert.match(text, /第二段&正文/)
-  assert.doesNotMatch(text, /导航|var a/)
-  await assert.rejects(harvestText('http://127.0.0.1/x'), /本机|内网/)
-})
 
 test('applyRevision 能改封面大字', () => {
   const p = revisable()
@@ -370,55 +350,6 @@ test('排期：排上日历就是待发布，取消排期退回草稿，已发�
   assert.equal(done.status, 'published')
   const [media] = applyOps(state, [{ op: 'add_item', kind: 'image', media: { src: 'media-desk/files/x.png' } }]).receipts
   assert.match(state.items.find(row => row.id === media.target).title, /的图片$/)
-})
-
-test('撤销只撤回那一步：之后生成的成稿和画好的图不受影响', async () => {
-  const { Store, revertChange } = await import('../src/store.js')
-  const dir = await mkdtemp(join(tmpdir(), 'md-undo-'))
-  try {
-    const store = new Store(dir)
-    const state = await store.read()
-    const id = state.items[0].id
-    // 1. 切换风格（可撤销）
-    await store.mutate('切换风格', (draft) => { draft.activeStyleId = 'preset_travel' })
-    // 2. 之后生成了成稿（不可撤销的后台写入）
-    await store.mutate('成稿', (draft) => { draft.items[0].production = { status: 'done', title: '原标题', shots: [{ no: 1, prompt: 'a', status: 'done', src: 'old.png' }] } }, { undoable: false })
-    // 3. 对话改了标题和第 1 镜的画面（可撤销）
-    await store.mutate('对话', (draft) => { const p = draft.items[0].production; p.title = '新标题'; p.shots[0].prompt = 'b'; p.shots[0].status = 'running' })
-    // 4. 第 1 镜重画完成（不可撤销）
-    await store.mutate('成稿', (draft) => { const shot = draft.items[0].production.shots[0]; shot.status = 'done'; shot.src = 'new.png' }, { undoable: false })
-
-    assert.equal(await store.undoLast(), '对话')
-    let p = (await store.read()).items.find(row => row.id === id).production
-    assert.equal(p.title, '原标题')
-    assert.equal(p.shots[0].prompt, 'a')
-    assert.equal(p.shots[0].src, 'new.png')
-    assert.equal(p.shots[0].status, 'done')
-
-    assert.equal(await store.undoLast(), '切换风格')
-    const after = await store.read()
-    assert.equal(after.activeStyleId, null)
-    p = after.items.find(row => row.id === id).production
-    assert.equal(p.status, 'done', '撤销切换风格不能抹掉成稿')
-
-    // 什么都没改的操作不进撤销栈
-    await store.mutate('空操作', () => {})
-    assert.equal(store.undo.length, 0)
-
-    // 新增和删除也能撤回，删掉的行回到原位
-    const removed = after.items[1]
-    await store.mutate('删除', (draft) => { draft.items.splice(1, 1) })
-    await store.mutate('新增', (draft) => { draft.items.unshift({ id: 'new_1', title: '新灵感' }) })
-    await store.undoLast()
-    await store.undoLast()
-    const back = await store.read()
-    assert.equal(back.items.some(row => row.id === 'new_1'), false)
-    assert.equal(back.items[1].id, removed.id)
-
-    assert.deepEqual(revertChange({ a: 1 }, { a: 2 }, { a: 3 }), { a: 3 }, '之后又被改过就保留现在的值')
-  } finally {
-    await rm(dir, { recursive: true })
-  }
 })
 
 test('状态规则：发布时间、排期与取消排期、清空示例不留悬空数据', () => {

@@ -63,7 +63,7 @@ export class NativeSessions {
       || (row.status === 'bound' && typeof row.sessionId !== 'string'))) {
       throw failure('association/invalid', tr('会话关联文件格式无效：{path}', { path: this.file }), 503)
     }
-    this.associations = saved.associations
+    this.associations = saved.associations.map(({ model, ...association }) => association)
   }
 
   async save(associations = this.associations) {
@@ -205,10 +205,10 @@ export class NativeSessions {
     if (!await this.service('sessions').flush(resolved.agent.session)) {
       throw failure('native/not-durable', tr('原生会话尚未持久保存，请检查 Session 存储服务'), 503)
     }
-    const bound = { ...saved, model: { ...resolved.agent.model.current() }, status: 'bound' }
+    const bound = { ...saved, status: 'bound' }
     delete bound.error
     await this.save(this.associations.map(row => row.id === saved.id ? bound : row))
-    return structuredClone(bound)
+    return { ...structuredClone(bound), model: { ...resolved.agent.model.current() } }
   }
 
   async restore(saved) {
@@ -219,9 +219,7 @@ export class NativeSessions {
     const resolved = await this.service('sessionController').resolveAgent(saved.sessionId)
     if (resolved.error) throw failure(resolved.error.code, resolved.error.message, 503)
     this.requireAssociation(resolved.agent)
-    saved.model = { ...resolved.agent.model.current() }
-    await this.save()
-    return structuredClone(saved)
+    return { ...structuredClone(saved), model: { ...resolved.agent.model.current() } }
   }
 
   /**

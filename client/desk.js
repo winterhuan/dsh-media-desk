@@ -6,7 +6,7 @@ import { lang, plural, setLanguagePreference, t } from './i18n.js'
 const BASE = 'media-desk/'
 
 let snapshot = {
-  state: null, canUndo: false, undoId: null, error: null,
+  state: null, error: null,
   view: 'home', mode: 'scatter', focusId: null, sheetOrigin: null, dockOpen: true, studioDock: false, chatQuote: null, query: '', kindFilter: 'all', related: null,
   live: {}, settings: null, settingsOpen: false, notesRecovery: false, toast: null, capture: null, dialog: null,
 }
@@ -40,10 +40,10 @@ async function request(path, body) {
 }
 
 let toastTimer = null
-export function toast(text, { undo = false, error = false } = {}) {
+export function toast(text, { error = false } = {}) {
   clearTimeout(toastTimer)
-  setDesk({ toast: { text, undo, undoId: snapshot.undoId, error, key: Date.now() } })
-  toastTimer = setTimeout(() => setDesk({ toast: null }), undo || text.length > 24 ? 6000 : 3200)
+  setDesk({ toast: { text, error, key: Date.now() } })
+  toastTimer = setTimeout(() => setDesk({ toast: null }), text.length > 24 ? 6000 : 3200)
 }
 
 export function report(err) {
@@ -56,7 +56,7 @@ export async function loadDesk() {
     const settings = await request('settings')
     setLanguagePreference(settings.language)
     const data = await request('state')
-    setDesk({ settings, state: data.state, canUndo: data.canUndo, undoId: data.undoId, error: null })
+    setDesk({ settings, state: data.state, error: null })
   } catch (err) {
     setDesk({ error: err.message })
   }
@@ -93,10 +93,10 @@ export async function dispatchOps(ops, { label = t('操作'), undoable = true, s
       return content ? [[op.id, { revision: content.revision, sha256: content.sha256 }]] : []
     }))
     const data = await request('ops', { ops, label, undoable, expectedContent: versions })
-    setDesk({ state: data.state, canUndo: data.canUndo, undoId: data.undoId })
+    setDesk({ state: data.state })
     if (data.errors?.length && throwOnError) throw new Error(data.errors[0])
     if (data.errors?.length) toast(data.errors[0], { error: true })
-    else if (!silent && data.receipts?.[0]) toast(data.receipts[0].text, { undo: undoable && data.undoable !== false })
+    else if (!silent && data.receipts?.[0]) toast(data.receipts[0].text)
     return data
   } catch (err) {
     if (throwOnError) throw err
@@ -119,17 +119,6 @@ export async function relinkWorkFile(id, relativePath) {
   toast(t('作品文件已重新关联'))
 }
 
-export async function undo(id = snapshot.undoId) {
-  if (!id) return
-  try {
-    const data = await request('undo', { id })
-    setDesk({ state: data.state, canUndo: data.canUndo, undoId: data.undoId, toast: null })
-    if (data.label) toast(t('已撤销：{label}', { label: data.label }))
-  } catch (err) {
-    report(err)
-  }
-}
-
 /** @returns {Promise<object[]>} Retained saves, conflicts and accepted receipts. */
 export async function savedNotesWrites() { return (await request('notes/saves')).writes }
 export async function savedMediaWrites() { return (await request('media/saves')).saves }
@@ -145,7 +134,7 @@ export async function notesMigrationBackups() { return (await request('notes/mig
 export function readSavedNotesVersion(version) { return request('notes/version', version) }
 
 function installNotesState(data) {
-  setDesk({ state: data.state, canUndo: Boolean(data.state.notesUndo?.length), undoId: data.state.notesUndo?.at(-1)?.id ?? null })
+  setDesk({ state: data.state })
 }
 
 /**
@@ -282,6 +271,17 @@ export async function testImage(payload) {
   }
 }
 
+export async function readWorkSource(id, index, review = false) {
+  return request('notes/source', { id, index, review })
+}
+
+export async function manuscriptVersion(id, version, restore = false) {
+  const item = snapshot.state.items.find(row => row.id === id)
+  const data = await request('notes/manuscript', { id, version, restore, expectedContent: item.content })
+  if (data.state) setDesk({ state: data.state })
+  return data
+}
+
 export async function saveProduced(id) {
   try {
     const production = snapshot.state.items.find(row => row.id === id)?.production
@@ -308,7 +308,8 @@ export async function captureUrl(url, extra = {}) {
   try {
     const data = await request('capture-url', { url, ...extra })
     installNotesState(data)
-    toast(t('已收藏到灵感墙'), { undo: true })
+    setDesk({ focusId: data.id, studioDock: true })
+    toast(t(data.existing ? '链接已登记，已打开原作品' : '灵感已保存，摄取结果请查看作品助手'))
     return data.id
   } catch (err) {
     report(err)
@@ -329,7 +330,7 @@ export async function captureFiles(files) {
       const { src, kind } = await uploadFile(file)
       const title = file.name.replace(/\.[^.]+$/, '')
       await dispatchOps([{ op: 'add_item', kind, title, media: { src } }], { label: t('收藏 {title}', { title }), silent: true })
-      toast(t('已放到灵感墙'), { undo: true })
+      toast(t('已放到灵感墙'))
     } catch (err) {
       report(err)
     }
