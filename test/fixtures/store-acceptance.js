@@ -1,7 +1,8 @@
 /** Public Store caller observes real native claims and supplies a synchronous eligibility check. */
 import { createHash } from 'node:crypto'
+import { requestRejection } from '../../src/host.js'
 
-export const inject = ['mediaDesk', 'webServer', 'connection']
+export const inject = ['mediaDesk', 'webServer', 'connection', 'connection.authentication']
 
 export function apply(ctx) {
   const claims = new Map()
@@ -15,7 +16,7 @@ export function apply(ctx) {
       kind: 'exact', path: '/md-notes-fixture-save',
       handler: async (req, res) => {
         const reply = (status, value) => { res.statusCode = status; res.setHeader('content-type', 'application/json'); res.end(JSON.stringify(value)) }
-        const rejection = ctx.get('connection').requestRejection({ headers: req.headers })
+        const rejection = requestRejection(ctx, req)
         if (rejection) return reply(rejection, { error: 'Unauthorized fixture request' })
         try {
           const chunks = []

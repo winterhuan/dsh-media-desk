@@ -20,7 +20,7 @@
 <a id="start-and-migrate"></a>
 ## 开始与迁移
 
-在完整 DSH `0.2.2-rc.5` Web profile 中，按[包说明](README.zh.md#use-this-package)安装本 fork，从侧栏打开自媒体工作台。将 `WIKI_PATH` 指向 Agent 机器上的现有 Wiki，或使用默认 `~/wiki`；Host 的 `wikiPath` 可覆盖它。Wiki 或原生组件缺失时会提示所需修复。
+在完整 DSH `0.2.3-alpha.4` Web profile 中，按[包说明](README.zh.md#use-this-package)安装本 fork，从侧栏打开自媒体工作台。将 `WIKI_PATH` 指向 Agent 机器上的现有 Wiki，或使用默认 `~/wiki`；Host 的 `wikiPath` 可覆盖它。Wiki 或原生组件缺失时会提示所需修复。
 
 使用旧数据前先停止旧版 Media Desk 进程。打开**恢复保存与迁移**，选择**迁移旧作品到 Notes**；文件发布前会创建并验证私有备份。作品身份、原始选题、草稿、固定 AI 原稿、选定样文、来源、自定义偏好、语言、已接受图片、指标、排期和设置均保留。重复迁移复用回执；未知原始语言使用 `und`。
 

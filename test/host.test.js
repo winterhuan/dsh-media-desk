@@ -87,8 +87,12 @@ test('computeInsights 汇总与逐日数据一致', () => {
 })
 
 test('requestRejection 没有鉴权服务时拒绝，有服务时听它的', () => {
-  const req = { headers: { cookie: 'x' } }
+  const req = { headers: { cookie: 'x' }, method: 'POST', url: '/media-desk/ops' }
   assert.equal(requestRejection({ get: () => undefined }, req), 403)
+  assert.equal(requestRejection({ get: () => ({ admit: () => ({ rejection: 401 }) }) }, req), 401)
+  let admitted = null
+  assert.equal(requestRejection({ get: () => ({ admit: (r) => { admitted = r; return { peer: {} } } }) }, req), undefined)
+  assert.equal(admitted.headers, req.headers)
   assert.equal(requestRejection({ get: () => ({ requestRejection: () => 401 }) }, req), 401)
   let seen = null
   const allowed = requestRejection({ get: () => ({ requestRejection: (r) => { seen = r; return undefined } }) }, req)

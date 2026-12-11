@@ -21,7 +21,8 @@ export async function hostRuntime(services = {}) {
     handler = options.handler
     return () => { handler = null }
   } })
-  ctx.provide('connection', { requestRejection: () => undefined })
+  ctx.provide('connection', { admit: () => ({ peer: {} }), requestRejection: () => undefined })
+  ctx.provide('connection.authentication', {})
   for (const [name, service] of Object.entries(services)) ctx.provide(name, service)
   try {
     await ctx.plugin(MediaDeskHost, { wikiPath: wiki })

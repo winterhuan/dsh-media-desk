@@ -1,8 +1,9 @@
 /** Reconstruct pre-upgrade stages solely to exercise retained candidate and recovery compatibility. */
 import { stageInstructions } from '../../src/skill-driver.js'
 import { ruleLearningInstructions } from '../../src/learn.js'
+import { requestRejection } from '../../src/host.js'
 
-export const inject = ['mediaDesk', 'webServer', 'connection']
+export const inject = ['mediaDesk', 'webServer', 'connection', 'connection.authentication']
 export function apply(ctx) {
   const desk = ctx.mediaDesk
   const start = desk.producer.start
@@ -13,7 +14,7 @@ export function apply(ctx) {
   ctx.effect(() => () => { desk.producer.start = start })
   ctx.effect(() => ctx.webServer.register({ kind: 'prefix', path: '/legacy-media-desk', handler: async (req, res) => {
     const reply = (status, value) => { res.statusCode = status; res.setHeader('content-type', 'application/json'); res.end(JSON.stringify(value)) }
-    const rejection = ctx.connection.requestRejection({ headers: req.headers })
+    const rejection = requestRejection(ctx, req)
     if (rejection) return reply(rejection, { error: 'Unauthorized legacy fixture request' })
     try {
       const chunks = []

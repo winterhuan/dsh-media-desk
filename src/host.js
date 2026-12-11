@@ -393,15 +393,19 @@ async function route(ctx, store, desk, req, res) {
  */
 export function requestRejection(ctx, req) {
   const connection = ctx.get('connection')
-  if (typeof connection?.requestRejection !== 'function') return 403
-  return connection.requestRejection({ headers: req.headers })
+  if (typeof connection?.admit === 'function') {
+    const admission = connection.admit({ headers: req.headers, ...(req.method ? { method: req.method } : {}), ...(req.url ? { url: req.url } : {}), ...(req.socket ? { socket: req.socket } : {}) })
+    return admission && 'rejection' in admission ? admission.rejection : undefined
+  }
+  if (typeof connection?.requestRejection === 'function') return connection.requestRejection({ headers: req.headers })
+  return 403
 }
 
 export const name = 'dsh-media-desk'
 
 /** One Host Store and association service, available before native preset recovery. */
 export default class MediaDeskHost extends Service {
-  static inject = ['webServer', 'connection']
+  static inject = ['webServer', 'connection', 'connection.authentication']
 
   /**
    * @param {object} ctx - DSH Host context with authenticated Web routes.

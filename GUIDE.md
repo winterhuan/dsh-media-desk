@@ -20,7 +20,7 @@ Capture ideas, research your Wiki through native DSH conversations, edit the cur
 <a id="start-and-migrate"></a>
 ## Start and migrate
 
-Install this fork using [the package instructions](README.md#use-this-package) in the complete DSH `0.2.2-rc.5` Web profile. Open Media Desk in the sidebar. Set `WIKI_PATH` to an existing Wiki on the Agent machine, or use the default `~/wiki`; the Host `wikiPath` setting can override it. Missing Wiki or native components produce an error that identifies the repair needed.
+Install this fork using [the package instructions](README.md#use-this-package) in the complete DSH `0.2.3-alpha.4` Web profile. Open Media Desk in the sidebar. Set `WIKI_PATH` to an existing Wiki on the Agent machine, or use the default `~/wiki`; the Host `wikiPath` setting can override it. Missing Wiki or native components produce an error that identifies the repair needed.
 
 Before using legacy data, stop old Media Desk processes. Open **Recover saves and migrate** and choose **Move legacy work to Notes**. A verified private backup precedes file publication. Work identities, source ideas, drafts, fixed AI originals, selected samples, sources, custom preferences, languages, accepted images, metrics, schedules and settings remain available. Repeating migration reuses its receipt; unknown original languages use `und`.
 
