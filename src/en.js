@@ -344,4 +344,7 @@ export const EN = {
   '从 Wiki 创建选题': 'Create topic from Wiki',
   '请选择作品和至少一个 Wiki 页面': 'Select a work and at least one Wiki page',
   '关联 Wiki 来源': 'Attach Wiki sources',
+  '请选择作品': 'Select a work',
+  '整理为 Wiki 成品': 'Format as Wiki artifact',
+  '配图 {n}': 'Image {n}',
 }

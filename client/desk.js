@@ -8,7 +8,7 @@ const BASE = 'media-desk/'
 let snapshot = {
   state: null, error: null,
   view: 'home', mode: 'scatter', focusId: null, sheetOrigin: null, dockOpen: true, studioDock: false, chatQuote: null, query: '', kindFilter: 'all', related: null,
-  live: {}, settings: null, settingsOpen: false, notesRecovery: false, wikiPicker: null, wikiSuggestions: null, toast: null, capture: null, dialog: null,
+  live: {}, settings: null, settingsOpen: false, notesRecovery: false, wikiPicker: null, wikiPromote: null, wikiSuggestions: null, toast: null, capture: null, dialog: null,
 }
 const listeners = new Set()
 
@@ -356,6 +356,39 @@ export async function attachWikiToWork(workId, paths) {
     report(err)
     return false
   }
+}
+
+export async function bundleWikiArtifact(workId) {
+  try {
+    const item = snapshot.state?.items.find(row => row.id === workId)
+    const expectedContent = item?.content ? { [workId]: { revision: item.content.revision, sha256: item.content.sha256 } } : {}
+    const data = await request('wiki/bundle', { id: workId, expectedContent })
+    installNotesState(data)
+    toast(t('已写入 {media} 张配图与 {links} 条 Wiki 关联', { media: data.mediaCount ?? 0, links: data.wikiLinkCount ?? 0 }))
+    return data
+  } catch (err) {
+    report(err)
+    return null
+  }
+}
+
+export async function promoteWorkToWiki(workId, { mode = 'synthesis', note = '' } = {}) {
+  try {
+    const item = snapshot.state?.items.find(row => row.id === workId)
+    const expectedContent = item?.content ? { [workId]: { revision: item.content.revision, sha256: item.content.sha256 } } : {}
+    const data = await request('wiki/promote', { id: workId, mode, note, expectedContent })
+    installNotesState(data)
+    setDesk({ studioDock: true })
+    toast(t('已发送沉淀任务给作品助手，请核对拟写入的 Wiki 页面'))
+    return data
+  } catch (err) {
+    report(err)
+    return null
+  }
+}
+
+export function fetchBlogPublicationEntry(workId) {
+  return request('wiki/blog-entry', { id: workId })
 }
 
 export async function uploadFile(file) {

@@ -12,7 +12,7 @@ import { NativeSessionButton } from './native-session.jsx'
 import { NotesRecoveryDialog } from './notes.jsx'
 import { SettingsDialog } from './settings.jsx'
 import { Studio } from './studio.jsx'
-import { WikiPickerDialog } from './wiki.jsx'
+import { WikiPickerDialog, WikiPromoteDialog } from './wiki.jsx'
 import css from './styles.css'
 import { lang, subscribeLang, t, useLang } from './i18n.js'
 import { updateUrl, useVersionInfo } from './version.js'
@@ -186,6 +186,7 @@ function Desk({ openSession, retainSession, SessionProvider, renderSlot, initial
       <FormDialog />
       {ready ? <NotesRecoveryDialog /> : null}
       {ready ? <WikiPickerDialog /> : null}
+      {ready ? <WikiPromoteDialog /> : null}
       {ready ? <SettingsDialog /> : null}
       <Toast />
     </div>

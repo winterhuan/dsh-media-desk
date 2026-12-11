@@ -6,8 +6,9 @@ import { dirname, join } from 'node:path'
 import { parseDocument, stringify } from 'yaml'
 import { tr } from './i18n.js'
 import { historyDirectory, unusedPath } from './notes-paths.js'
+import { deriveWikiLinks } from './wiki.js'
 
-const METADATA = ['title', 'tags', 'source', 'url', 'language', 'noteMetadata']
+const METADATA = ['title', 'tags', 'source', 'url', 'publishedUrl', 'language', 'noteMetadata']
 const STYLE_TEXT = ['name', 'icon', 'summary', 'tone', 'sentences', 'opening', 'structure', 'logic', 'story', 'flow', 'words', 'avoid', 'samples', 'source', 'sourceUrls', 'sources']
 const RULE_TEXT = ['name', 'rule', 'source', 'evidence', 'scope', 'before', 'after', 'relatedRuleId']
 const MATERIAL_TEXT = ['title', 'body', 'source', 'url', 'createdAt', 'publishedAt', 'collectedAt', 'materialType', 'completeness', 'externalId', 'styleId', 'selectedAuthorSample']
@@ -103,9 +104,14 @@ export class Notes {
         ? [{ ...details, ...(item.url ? { url: item.url } : {}), ...(item.source ? { label: item.source } : {}) }, ...sources.slice(1)]
         : sources.slice(1)
     }
+    const wikiLinks = deriveWikiLinks(sources)
     const metadata = { ...item.noteMetadata, format: 1, kind: 'work', id: item.id, title: item.title,
       createdAt: item.createdAt, updatedAt: new Date().toISOString(), language: item.language ?? 'und',
       tags: item.tags ?? [], sources }
+    if (wikiLinks.length) metadata.wikiLinks = wikiLinks
+    else delete metadata.wikiLinks
+    if (item.publishedUrl) metadata.publishedUrl = item.publishedUrl
+    else delete metadata.publishedUrl
     item.noteMetadata = metadata
     return `---\n${stringify(metadata)}---\n\n${item.body ?? ''}`
   }
@@ -132,6 +138,8 @@ export class Notes {
       || !Array.isArray(metadata.tags) || metadata.tags.some(tag => typeof tag !== 'string')
       || !Array.isArray(metadata.sources) || metadata.sources.some(source => !source || typeof source !== 'object' || Array.isArray(source)
         || ['label', 'url'].some(key => source[key] !== undefined && typeof source[key] !== 'string'))
+      || metadata.wikiLinks !== undefined && (!Array.isArray(metadata.wikiLinks) || metadata.wikiLinks.some(link => typeof link !== 'string'))
+      || metadata.publishedUrl !== undefined && typeof metadata.publishedUrl !== 'string'
       || ![metadata.createdAt, metadata.updatedAt].every(date => typeof date === 'string' && Number.isFinite(Date.parse(date)))) {
       throw failure('notes/metadata-invalid', tr('作品文件缺少有效的 YAML 元数据'))
     }
@@ -433,6 +441,7 @@ export class Notes {
   project(item, metadata, body) {
     Object.assign(item, { title: metadata.title, tags: metadata.tags, language: metadata.language, body, createdAt: metadata.createdAt,
       noteMetadata: structuredClone(metadata),
+      publishedUrl: metadata.publishedUrl ?? null,
       source: metadata.sources[0]?.label ?? '', url: metadata.sources[0]?.url ?? null })
   }
 

@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { buildWikiSource, readWikiOverview, readWikiPagePreview, searchWikiPages } from '../src/wiki.js'
+import { buildBlogPublicationEntry, buildWikiSource, composeWikiArtifactBody, deriveWikiLinks, readWikiOverview, readWikiPagePreview, searchWikiPages } from '../src/wiki.js'
 import { hostRuntime } from './fixtures/host-runtime.js'
 
 async function populateSampleWiki(wiki) {
@@ -214,10 +214,105 @@ test('Host Wiki 接口支持预览、从 Wiki 创建选题、追加关联来源�
     await runtime.ctx.mediaDesk.producer.start(work.id, { format: 'article', withImages: false })
     assert.ok(capturedInstruction.includes('concepts/llm-wiki.md'))
     assert.ok(capturedInstruction.includes('concepts/agent-memory.md'))
+
+    // 校验 frontmatter 自动派生 Obsidian wikiLinks
+    const updatedDisk = await readFile(join(updatedWork.content.notesRoot, updatedWork.content.relativePath), 'utf8')
+    assert.ok(updatedDisk.includes('wikiLinks:'))
+    assert.ok(updatedDisk.includes('[[concepts/llm-wiki|LLM Wiki]]'))
+    assert.ok(updatedDisk.includes('[[concepts/agent-memory|Agent 记忆系统]]'))
+
+    // 保存发布链接并写入 frontmatter
+    const pubRes = await invoke(runtime.handler, 'POST', 'ops', {
+      label: '保存发布链接',
+      ops: [{ op: 'update_item', id: work.id, publishedUrl: 'https://winter-notes.pages.dev/wiki-loop' }],
+      expectedContent: { [work.id]: { revision: updatedWork.content.revision, sha256: updatedWork.content.sha256 } },
+    })
+    assert.equal(pubRes.status, 200)
+    const afterPub = pubRes.json.state.items.find(row => row.id === work.id)
+    assert.equal(afterPub.publishedUrl, 'https://winter-notes.pages.dev/wiki-loop')
+    const pubDisk = await readFile(join(afterPub.content.notesRoot, afterPub.content.relativePath), 'utf8')
+    assert.ok(pubDisk.includes('publishedUrl: https://winter-notes.pages.dev/wiki-loop'))
+
+    // 写入配图与 Wiki 关联区块，且重复执行幂等不破坏正文
+    const bundled1 = await invoke(runtime.handler, 'POST', 'wiki/bundle', {
+      id: work.id,
+      expectedContent: { [work.id]: { revision: afterPub.content.revision, sha256: afterPub.content.sha256 } },
+    })
+    assert.equal(bundled1.status, 200)
+    assert.equal(bundled1.json.wikiLinkCount, 3)
+    const afterBundle1 = bundled1.json.state.items.find(row => row.id === work.id)
+    assert.ok(afterBundle1.body.includes('## 参考与 Wiki 关联'))
+    assert.ok(afterBundle1.body.includes('[[concepts/llm-wiki|LLM Wiki]]'))
+    assert.ok(afterBundle1.body.includes('结合知识库与工作台讲解创作工作流。'))
+
+    const bundled2 = await invoke(runtime.handler, 'POST', 'wiki/bundle', {
+      id: work.id,
+      expectedContent: { [work.id]: { revision: afterBundle1.content.revision, sha256: afterBundle1.content.sha256 } },
+    })
+    assert.equal(bundled2.status, 200)
+    const afterBundle2 = bundled2.json.state.items.find(row => row.id === work.id)
+    assert.equal(afterBundle2.body.split('<!-- media-desk:wiki-bundle:start -->').length, 2)
+
+    // 生成博客选稿条目
+    const blogRes = await invoke(runtime.handler, 'POST', 'wiki/blog-entry', { id: work.id })
+    assert.equal(blogRes.status, 200)
+    assert.ok(blogRes.json.entry.source.startsWith('notes/works/'))
+    assert.ok(blogRes.json.entry.description.includes('结合知识库与工作台'))
+    assert.ok(Array.isArray(blogRes.json.warnings) && blogRes.json.warnings.length > 0)
+
+    // 显式沉淀到 Wiki：通过原生会话派发受控指令
+    let promotedPrompt = ''
+    runtime.ctx.mediaDesk.nativeSessions.open = async () => ({ sessionId: 'session-test-promote' })
+    runtime.ctx.mediaDesk.nativeSessions.service = () => ({
+      prompt: async req => { promotedPrompt = req.content[0].text },
+    })
+    const promoteRes = await invoke(runtime.handler, 'POST', 'wiki/promote', {
+      id: work.id,
+      mode: 'synthesis',
+      note: '重点沉淀 RAG 与 LLM Wiki 的工程边界对比',
+      expectedContent: { [work.id]: { revision: afterBundle2.content.revision, sha256: afterBundle2.content.sha256 } },
+    })
+    assert.equal(promoteRes.status, 200)
+    assert.equal(promoteRes.json.mode, 'synthesis')
+    assert.ok(promotedPrompt.includes('SCHEMA.md'))
+    assert.ok(promotedPrompt.includes('AGENTS.md'))
+    assert.ok(promotedPrompt.includes('重点沉淀 RAG 与 LLM Wiki 的工程边界对比'))
   } finally {
     await runtime.close()
     if (prevHome === undefined) delete process.env.DSH_HOME
     else process.env.DSH_HOME = prevHome
     await rm(home, { recursive: true, force: true })
   }
+})
+
+test('deriveWikiLinks、composeWikiArtifactBody 与 buildBlogPublicationEntry 覆盖纯函数边界', () => {
+  const links = deriveWikiLinks([
+    { title: 'LLM Wiki', reference: 'concepts/llm-wiki.md' },
+    { title: 'Duplicate', reference: 'concepts/llm-wiki.md' },
+    { title: 'Outside', reference: 'notes/works/foo.md' },
+  ])
+  assert.deepEqual(links, ['[[concepts/llm-wiki|LLM Wiki]]'])
+
+  const composed = composeWikiArtifactBody('正文段落。', {
+    media: [{ label: '封面', relativePath: 'assets/测试作品/cover.jpg' }],
+    sources: [{ title: 'LLM Wiki', reference: 'concepts/llm-wiki.md', date: '2026-12-07', limitations: 'Wiki concept' }],
+  })
+  assert.equal(composed.mediaCount, 1)
+  assert.equal(composed.wikiLinkCount, 1)
+  assert.ok(composed.body.includes('![封面](<../assets/测试作品/cover.jpg>)'))
+  assert.ok(composed.body.includes('[[concepts/llm-wiki|LLM Wiki]]'))
+
+  const blog = buildBlogPublicationEntry({
+    id: 'it_demo1234',
+    title: 'Wiki Creative Loop',
+    status: 'ready',
+    tags: ['AI', '知识管理'],
+    body: '这是一篇经过完整审阅与事实核查的正式文章。'.repeat(20),
+    content: { relativePath: 'works/Wiki Creative Loop.md' },
+    production: { cover: { mediaId: 'm1' } },
+  }, { m1: { relativePath: 'assets/Wiki Creative Loop/cover.jpg' } })
+  assert.equal(blog.entry.source, 'notes/works/Wiki Creative Loop.md')
+  assert.equal(blog.entry.slug, 'wiki-creative-loop')
+  assert.equal(blog.entry.cover, 'notes/assets/Wiki Creative Loop/cover.jpg')
+  assert.equal(blog.warnings.length, 0)
 })

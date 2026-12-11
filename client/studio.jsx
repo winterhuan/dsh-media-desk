@@ -1,4 +1,4 @@
-import { manuscriptVersion, captureUrl, readWorkSource } from './desk.js'
+import { bundleWikiArtifact, captureUrl, fetchBlogPublicationEntry, manuscriptVersion, readWorkSource } from './desk.js'
 // 作品会话、当前稿件与按需生成的视觉素材。
 import React from 'react'
 import { ChatPanel } from './chat.jsx'
@@ -616,8 +616,14 @@ function Sheet({ item, choices }) {
 function ManuscriptDetails({ item }) {
   const [preview, setPreview] = React.useState(null)
   const [sourcePreview, setSourcePreview] = React.useState(null)
+  const [blogData, setBlogData] = React.useState(null)
+  const [pubUrl, setPubUrl] = React.useState(item.publishedUrl || '')
   const [busy, setBusy] = React.useState(false)
   const [error, setError] = React.useState(null)
+  React.useEffect(() => {
+    setPubUrl(item.publishedUrl || '')
+    setBlogData(null)
+  }, [item.id, item.publishedUrl])
   const open = async version => {
     setBusy(true); setError(null)
     try { setPreview({ ...await manuscriptVersion(item.id, version), version }) }
@@ -632,9 +638,33 @@ function ManuscriptDetails({ item }) {
     setError(null)
     try { setSourcePreview(await readWorkSource(item.id, index, review)) } catch (cause) { setError(cause.message) }
   }
+  const bundleToWiki = async () => {
+    setBusy(true); setError(null)
+    try { await bundleWikiArtifact(item.id) } finally { setBusy(false) }
+  }
+  const loadBlogEntry = async () => {
+    setBusy(true); setError(null)
+    try { setBlogData(await fetchBlogPublicationEntry(item.id)) }
+    catch (cause) { setError(cause.message) } finally { setBusy(false) }
+  }
+  const copyBlogJson = async () => {
+    if (!blogData?.json) return
+    try {
+      await navigator.clipboard.writeText(blogData.json)
+      toast(t('已复制博客选稿 JSON'))
+    } catch {
+      toast(t('复制失败，请手动选中复制'), { error: true })
+    }
+  }
+  const savePublishedUrl = async (event) => {
+    event.preventDefault()
+    const clean = pubUrl.trim()
+    await dispatchOps([{ op: 'update_item', id: item.id, publishedUrl: clean || null }], { label: t('保存发布链接') })
+  }
   const sources = (item.noteMetadata?.sources ?? item.production?.sources ?? []).map((source, index) => ({ source, index })).filter(({ source }) => source.title || source.label || source.reference || source.url)
   const media = [item.production?.cover, ...item.production?.images ?? [], ...item.production?.shots ?? []].filter(Boolean)
   const selected = media.filter(row => row.status !== 'skipped')
+  const hasWikiOrMedia = sources.some(({ source }) => Boolean(source.reference)) || [item.production?.cover, ...(item.production?.images ?? [])].some(a => a?.status === 'done' && a?.mediaId)
   return <div className="md-note-status">
     {item.production?.completionKey ? <p role="status">{t(item.production.acceptedSha256 === item.content?.sha256 ? '正文已完成' : '改稿已保存')}{selected.length ? ` · ${t('图片完成 {done}/{total}', { done: selected.filter(row => row.status === 'done').length, total: selected.length })}` : ''}</p>
       : item.body && <p>{t('草稿已保存')}</p>}
@@ -642,7 +672,48 @@ function ManuscriptDetails({ item }) {
       <button type="button" className="md-btn is-small" onClick={() => setDesk({ wikiPicker: { mode: 'attach', workId: item.id } })}>
         <Icon name="book" size={13} />{t('关联 Wiki 页面')}
       </button>
+      {item.content ? (
+        <button type="button" className="md-btn is-small" disabled={busy || !hasWikiOrMedia} onClick={bundleToWiki}>
+          {t('写入配图与关联')}
+        </button>
+      ) : null}
+      {item.content ? (
+        <button type="button" className="md-btn is-small" disabled={busy} onClick={() => setDesk({ wikiPromote: { workId: item.id } })}>
+          {t('沉淀到 Wiki')}
+        </button>
+      ) : null}
+      {item.content ? (
+        <button type="button" className="md-btn is-small" disabled={busy} onClick={loadBlogEntry}>
+          {t('博客选稿 JSON')}
+        </button>
+      ) : null}
     </div>
+    {item.content ? (
+      <form className="md-wiki-pub-row" onSubmit={savePublishedUrl}>
+        <input
+          value={pubUrl}
+          onChange={e => setPubUrl(e.target.value)}
+          placeholder={t('发布链接（https://...，保存进作品元数据）')}
+          aria-label={t('发布链接')}
+        />
+        <button type="submit" className="md-btn is-small" disabled={pubUrl.trim() === (item.publishedUrl || '')}>
+          {t('保存链接')}
+        </button>
+        {item.publishedUrl ? <a className="md-link-btn md-nowrap" href={item.publishedUrl} target="_blank" rel="noreferrer">{t('打开')}</a> : null}
+      </form>
+    ) : null}
+    {blogData ? (
+      <details className="md-wiki-blog-box" open>
+        <summary>
+          <span>{t('博客选稿条目（publications.json）')}</span>
+          <button type="button" className="md-link-btn" onClick={copyBlogJson}>{t('复制 JSON')}</button>
+        </summary>
+        {blogData.warnings?.length ? (
+          <ul className="md-wiki-warnings">{blogData.warnings.map((w, i) => <li key={i}>{w}</li>)}</ul>
+        ) : null}
+        <textarea readOnly rows={8} value={blogData.json} aria-label={t('博客选稿 JSON')} />
+      </details>
+    ) : null}
     {sources.length ? <details><summary>{t('参考资料（{n}）', { n: sources.length })}</summary>{sources.map(({ source, index }) => <p key={index}>{source.title || source.label || source.url}<br />{source.reference ? <button type="button" className="md-link-btn" onClick={() => readSource(index)}>{t('查看 Wiki 来源')}</button> : null}{/^https?:\/\//.test(source.url ?? '') ? <> · <a href={source.url} target="_blank" rel="noreferrer">{t('原链接')}</a></> : null}{source.limitations ? <><br />{source.limitations}</> : null}</p>)}</details> : null}
     {item.reviewPath ? <button type="button" className="md-link-btn" onClick={() => readSource(null, true)}>{t('查看 Wiki 复盘')}</button> : null}
     {sourcePreview ? <details open><summary>{sourcePreview.path}</summary><textarea readOnly rows={8} aria-label={t('Wiki 来源正文')} value={sourcePreview.text} /></details> : null}

@@ -1,6 +1,6 @@
 // 从绑定 Wiki 浏览主题、知识页与近期摄取动态，创建选题或关联来源到作品。
 import React from 'react'
-import { attachWikiToWork, createWorkFromWiki, fetchWikiOverview, previewWikiPage, setDesk, useDesk } from './desk.js'
+import { attachWikiToWork, createWorkFromWiki, fetchWikiOverview, previewWikiPage, promoteWorkToWiki, setDesk, useDesk } from './desk.js'
 import { t } from './i18n.js'
 import { Dialog, Icon, Segmented } from './ui.jsx'
 
@@ -321,6 +321,69 @@ export function WikiPickerDialog() {
                 {submitting ? t('处理中…') : isAttach ? t('关联到当前作品') : t('创建灵感并打开')}
               </button>
             </div>
+          </div>
+        </div>
+      </div>
+    </Dialog>
+  )
+}
+
+/** @returns {React.ReactElement|null} Confirmation dialog to promote new sources or synthesis back into the bound Wiki. */
+export function WikiPromoteDialog() {
+  const promote = useDesk(s => s.wikiPromote)
+  const [mode, setMode] = React.useState('synthesis')
+  const [note, setNote] = React.useState('')
+  const [submitting, setSubmitting] = React.useState(false)
+
+  React.useEffect(() => {
+    if (!promote) return
+    setMode(promote.mode ?? 'synthesis')
+    setNote('')
+    setSubmitting(false)
+  }, [promote])
+
+  if (!promote) return null
+  const close = () => setDesk({ wikiPromote: null })
+  const submit = async () => {
+    if (submitting) return
+    setSubmitting(true)
+    try {
+      const ok = await promoteWorkToWiki(promote.workId, { mode, note: note.trim() })
+      if (ok) close()
+    } finally {
+      setSubmitting(false)
+    }
+  }
+
+  return (
+    <Dialog title={t('沉淀到 Wiki')} onClose={close} width={520}>
+      <div className="md-wiki-promote" aria-busy={submitting}>
+        <p className="md-muted">
+          {t('作品助手会先对照 SCHEMA.md 与 index.md 列出拟新建或更新的 Wiki 页面，经你确认后再写入知识库，不会把口播草稿直接混入事实页。')}
+        </p>
+        <Segmented
+          label={t('沉淀方式')}
+          value={mode}
+          onChange={setMode}
+          options={[
+            { value: 'synthesis', label: t('提炼对比或综合页') },
+            { value: 'sources', label: t('沉淀新来源到 raw/') },
+          ]}
+        />
+        <textarea
+          rows={3}
+          value={note}
+          onChange={e => setNote(e.target.value)}
+          placeholder={t('说明希望沉淀的核心对比、新发现或目标主题（可选）')}
+          aria-label={t('沉淀说明')}
+        />
+        <div className="md-wiki-actions">
+          <span className="md-muted">{t('完成后会自动关联回当前作品的参考资料')}</span>
+          <div className="md-wiki-action-btns">
+            <button type="button" className="md-btn" onClick={close}>{t('取消')}</button>
+            <button type="button" className="md-btn is-primary" disabled={submitting} onClick={submit}>
+              {submitting ? t('处理中…') : t('交给作品助手')}
+            </button>
           </div>
         </div>
       </div>

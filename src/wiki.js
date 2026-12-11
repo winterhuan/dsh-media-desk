@@ -8,6 +8,8 @@ const KNOWLEDGE_DIRS = new Set(['entities', 'concepts', 'comparisons', 'queries'
 const ALLOWED_PREFIXES = ['entities/', 'concepts/', 'comparisons/', 'queries/', 'raw/']
 const MAX_SOURCE_BYTES = 4 * 1024 * 1024
 const LOG_TAIL_BYTES = 128 * 1024
+const BUNDLE_START = '<!-- media-desk:wiki-bundle:start -->'
+const BUNDLE_END = '<!-- media-desk:wiki-bundle:end -->'
 const SECTION_TYPE = {
   实体: 'entity',
   概念: 'concept',
@@ -437,4 +439,160 @@ export async function readWikiPagePreview(wikiRoot, relativePath, maxChars = 240
     text: truncated ? text.slice(0, maxChars) : text,
     truncated,
   }
+}
+
+function escapeWikilinkLabel(label) {
+  return String(label || '').replace(/[\[\]|]/g, ' ').replace(/\s+/g, ' ').trim()
+}
+
+/**
+ * Derive Obsidian-compatible `[[path|Title]]` links from work `sources[]`.
+ * @param {object[]} sources
+ * @returns {string[]}
+ */
+export function deriveWikiLinks(sources) {
+  if (!Array.isArray(sources)) return []
+  const seen = new Set()
+  const links = []
+  for (const row of sources) {
+    if (!row || typeof row.reference !== 'string') continue
+    const rel = normalizeRelPath(row.reference)
+    if (!isAllowedWikiPath(rel)) continue
+    const target = rel.slice(0, -3)
+    if (seen.has(target)) continue
+    seen.add(target)
+    const label = escapeWikilinkLabel(row.title || row.label || '')
+    links.push(label && label !== target ? `[[${target}|${label}]]` : `[[${target}]]`)
+  }
+  return links
+}
+
+function encodeRelativeMdPath(relFromNotes) {
+  const clean = String(relFromNotes || '').replaceAll('\\', '/').replace(/^\/+/, '')
+  return `<../${clean}>`
+}
+
+/**
+ * Idempotently embed or refresh accepted visuals and Wiki backlinks inside a work Markdown body.
+ * User-written prose outside the managed markers is preserved untouched.
+ * @param {string} body
+ * @param {{sources?: object[], media?: Array<{label: string, relativePath: string}>}} options
+ * @returns {{body: string, mediaCount: number, wikiLinkCount: number}}
+ */
+export function composeWikiArtifactBody(body, { sources = [], media = [] } = {}) {
+  const validMedia = media.filter(row => row && typeof row.relativePath === 'string' && row.relativePath.trim())
+  const wikiSources = (Array.isArray(sources) ? sources : []).filter(row => row && typeof row.reference === 'string' && isAllowedWikiPath(normalizeRelPath(row.reference)))
+
+  const blocks = []
+  if (validMedia.length) {
+    blocks.push('## 视觉素材')
+    blocks.push('')
+    for (const asset of validMedia) {
+      const alt = String(asset.label || '配图').replace(/[\[\]]/g, '').trim() || '配图'
+      blocks.push(`![${alt}](${encodeRelativeMdPath(asset.relativePath)})`)
+    }
+  }
+  if (wikiSources.length) {
+    if (blocks.length) blocks.push('')
+    blocks.push('## 参考与 Wiki 关联')
+    blocks.push('')
+    const seen = new Set()
+    for (const row of wikiSources) {
+      const rel = normalizeRelPath(row.reference)
+      if (seen.has(rel)) continue
+      seen.add(rel)
+      const target = rel.slice(0, -3)
+      const label = escapeWikilinkLabel(row.title || row.label || basename(target))
+      const wikilink = label && label !== target ? `[[${target}|${label}]]` : `[[${target}]]`
+      const details = [row.date, row.limitations].filter(Boolean).join(' · ')
+      const external = typeof row.url === 'string' && /^https?:\/\//.test(row.url) ? ` · [原链接](${row.url})` : ''
+      blocks.push(`- ${wikilink}${details ? ` — ${details}` : ''}${external}`)
+    }
+  }
+
+  const raw = String(body ?? '')
+  const startIdx = raw.indexOf(BUNDLE_START)
+  const endIdx = startIdx >= 0 ? raw.indexOf(BUNDLE_END, startIdx + BUNDLE_START.length) : -1
+  if (!blocks.length) {
+    if (startIdx >= 0 && endIdx > startIdx) {
+      const cleaned = (raw.slice(0, startIdx).trimEnd() + '\n\n' + raw.slice(endIdx + BUNDLE_END.length).trimStart()).trim()
+      return { body: cleaned, mediaCount: 0, wikiLinkCount: 0 }
+    }
+    return { body: raw, mediaCount: 0, wikiLinkCount: 0 }
+  }
+
+  const section = [BUNDLE_START, ...blocks, BUNDLE_END].join('\n')
+  let next
+  if (startIdx >= 0 && endIdx > startIdx) {
+    next = raw.slice(0, startIdx) + section + raw.slice(endIdx + BUNDLE_END.length)
+  } else {
+    const trimmed = raw.trimEnd()
+    next = trimmed ? `${trimmed}\n\n---\n\n${section}\n` : `${section}\n`
+  }
+  return {
+    body: next,
+    mediaCount: validMedia.length,
+    wikiLinkCount: deriveWikiLinks(wikiSources).length,
+  }
+}
+
+function slugifyTitle(title, fallbackId) {
+  const raw = String(title || '').trim()
+  const hasCjk = /[一-鿿]/.test(raw)
+  const ascii = raw
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 48)
+  if (ascii.length >= 3 && (!hasCjk || ascii.includes('-'))) return ascii
+  const suffix = String(fallbackId || 'post').toLowerCase().replace(/[^a-z0-9]+/g, '').slice(-8) || 'post'
+  return `post-${suffix}`
+}
+
+function stripManagedBundle(body) {
+  return String(body || '').replace(new RegExp(`(?:\\r?\\n---\\r?\\n)?\\s*${BUNDLE_START}[\\s\\S]*?${BUNDLE_END}`, 'g'), '')
+}
+
+function summarizeBody(body) {
+  const stripped = stripManagedBundle(body)
+    .replace(/^#+\s+.*$/gm, '')
+    .replace(/!\[[^\]]*\]\([^)]*\)/g, '')
+    .replace(/\[\[([^\]|]+)\|([^\]]+)\]\]/g, '$2')
+    .replace(/\[\[([^\]]+)\]\]/g, '$1')
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+    .replace(/[`*_>]/g, '')
+    .split(/\r?\n\s*\r?\n/)
+    .map(p => p.replace(/\s+/g, ' ').trim())
+    .find(p => p.length >= 12) ?? ''
+  return stripped.length > 140 ? `${stripped.slice(0, 139)}…` : stripped
+}
+
+/**
+ * Build a candidate entry for `sites/personal-blog/publications.json` from a registered work.
+ * @param {object} work
+ * @param {Record<string, {relativePath?: string}>} [mediaReferences]
+ * @returns {{entry: object, json: string, warnings: string[]}}
+ */
+export function buildBlogPublicationEntry(work, mediaReferences = {}) {
+  if (!work?.content?.relativePath) {
+    throw Object.assign(new Error('Work has no registered Notes file yet'), { status: 409 })
+  }
+  const source = `notes/${work.content.relativePath.replaceAll('\\', '/').replace(/^\/+/, '')}`
+  const coverId = work.production?.cover?.mediaId
+  const coverRel = coverId ? mediaReferences?.[coverId]?.relativePath : null
+  const tags = Array.isArray(work.tags) && work.tags.length ? work.tags.slice(0, 6) : ['随笔']
+  const description = summarizeBody(work.body) || String(work.title || '').trim()
+  const entry = {
+    source,
+    slug: slugifyTitle(work.title, work.id),
+    ...(coverRel ? { cover: `notes/${coverRel.replaceAll('\\', '/').replace(/^\/+/, '')}` } : {}),
+    tags,
+    description,
+  }
+  const warnings = []
+  const nonSpaceLen = stripManagedBundle(work.body).replace(/\s+/g, '').length
+  if (nonSpaceLen < 200) warnings.push('正文不足 200 个非空白字符，博客同步器会拒绝导出')
+  if (!['ready', 'published'].includes(work.status)) warnings.push(`当前作品状态为「${work.status}」，建议审阅定稿后再加入博客选稿清单`)
+  if (!/^[a-z0-9-]+$/.test(entry.slug) || entry.slug.startsWith('post-')) warnings.push('已生成临时英文 slug，建议替换为更具可读性的稳定英文 slug')
+  return { entry, json: JSON.stringify(entry, null, 2), warnings }
 }

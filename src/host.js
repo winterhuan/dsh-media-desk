@@ -27,14 +27,14 @@ import { WriteOwner } from './write-owner.js'
 import { pruneNotesHistory } from './notes-history.js'
 import { SkillDesk } from './skill-desk.js'
 import { createVersionCheck } from './version.js'
-import { buildWikiSource, readWikiOverview, readWikiPagePreview, searchWikiPages } from './wiki.js'
+import { buildBlogPublicationEntry, buildWikiSource, composeWikiArtifactBody, readWikiOverview, readWikiPagePreview, searchWikiPages } from './wiki.js'
 
 const ASSETS_DIR = join(dirname(fileURLToPath(import.meta.url)), '..', 'assets')
 const MAX_JSON = 4_000_000
 const MAX_UPLOAD = 250_000_000
 const MIME = { '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.png': 'image/png', '.webp': 'image/webp', '.gif': 'image/gif', '.mp4': 'video/mp4', '.webm': 'video/webm', '.mov': 'video/quicktime' }
 const UPLOAD_EXT = Object.fromEntries(Object.entries(MIME).filter(([ext]) => ext !== '.jpeg').map(([ext, type]) => [type, ext]))
-const SERIAL_ROUTES = new Set(['ops', 'undo', 'settings', 'upload', 'produce', 'produce/regen', 'produce/save', 'skills/export', 'notes/register', 'notes/relink', 'notes/retry', 'notes/resolve', 'notes/version', 'notes/saves', 'notes/migrate', 'notes/migrations', 'notes/language', 'sessions/open', 'sessions/retry', 'sessions', 'state', 'production', 'wiki/work', 'wiki/attach'])
+const SERIAL_ROUTES = new Set(['ops', 'undo', 'settings', 'upload', 'produce', 'produce/regen', 'produce/save', 'skills/export', 'notes/register', 'notes/relink', 'notes/retry', 'notes/resolve', 'notes/version', 'notes/saves', 'notes/migrate', 'notes/migrations', 'notes/language', 'sessions/open', 'sessions/retry', 'sessions', 'state', 'production', 'wiki/work', 'wiki/attach', 'wiki/bundle', 'wiki/promote'])
 const editsPreferenceText = ops => (Array.isArray(ops) ? ops : []).some(op => op?.op === 'update_style'
   || op?.op === 'update_skill' && ['name', 'rule', 'source', 'evidence'].some(key => op[key] !== undefined))
 
@@ -227,6 +227,56 @@ async function attachWikiSources(store, body) {
     return { added, state: draft }
   }, { undoable: false, expectedContent: body.expectedContent ?? {} })
   return { id, added: result.added }
+}
+
+async function bundleWorkForWiki(store, body) {
+  const id = typeof body.id === 'string' ? body.id.trim() : ''
+  if (!id) throw Object.assign(new Error(tr('请选择作品')), { status: 400 })
+  const result = await store.mutate(tr('整理为 Wiki 成品'), draft => {
+    const item = draft.items.find(row => row.id === id)
+    if (!item) throw Object.assign(new Error(tr('作品不存在：{id}', { id })), { status: 404 })
+    if (!item.content) throw Object.assign(new Error(tr('作品尚未登记 Notes 文件')), { code: 'notes/not-registered', status: 409 })
+    const refs = draft.mediaReferences ?? {}
+    const media = []
+    const cover = item.production?.cover
+    if (cover?.status === 'done' && cover.mediaId && refs[cover.mediaId]?.relativePath) {
+      media.push({ label: tr('封面'), relativePath: refs[cover.mediaId].relativePath })
+    }
+    for (const [idx, img] of (item.production?.images ?? []).entries()) {
+      if (img?.status === 'done' && img.mediaId && refs[img.mediaId]?.relativePath) {
+        media.push({ label: img.caption || tr('配图 {n}', { n: idx + 1 }), relativePath: refs[img.mediaId].relativePath })
+      }
+    }
+    const sources = item.noteMetadata?.sources ?? item.production?.sources ?? []
+    const composed = composeWikiArtifactBody(item.body, { sources, media })
+    item.body = composed.body
+    return { mediaCount: composed.mediaCount, wikiLinkCount: composed.wikiLinkCount, state: draft }
+  }, { undoable: false, expectedContent: body.expectedContent ?? {} })
+  return { id, mediaCount: result.mediaCount, wikiLinkCount: result.wikiLinkCount }
+}
+
+async function promoteWorkToWiki(ctx, store, desk, body) {
+  const id = typeof body.id === 'string' ? body.id.trim() : ''
+  const mode = body.mode === 'sources' ? 'sources' : 'synthesis'
+  const note = typeof body.note === 'string' ? body.note.trim().slice(0, 4000) : ''
+  if (!id) throw Object.assign(new Error(tr('请选择作品')), { status: 400 })
+  const state = await store.read()
+  const item = state.items.find(row => row.id === id)
+  if (!item) throw Object.assign(new Error(tr('作品不存在：{id}', { id })), { status: 404 })
+  if (!item.content) throw Object.assign(new Error(tr('作品尚未登记 Notes 文件')), { code: 'notes/not-registered', status: 409 })
+  const goal = mode === 'sources'
+    ? 'Inspect the current work manuscript and its sources, identify any newly gathered external sources or evidence not yet stored in raw/, and follow llm-wiki ingestion rules to store raw sources and update affected knowledge pages.'
+    : 'Inspect the current work manuscript and its sources, extract reusable evidence-backed comparisons or deep synthesis (without copying spoken-script opinion drafts as verified facts), and prepare candidate Wiki pages under comparisons/ or queries/ following llm-wiki and SCHEMA.md.'
+  const message = [
+    'Use the effective llm-wiki skill and read SCHEMA.md, index.md and recent log.md in the bound Wiki first.',
+    goal,
+    'Before writing or modifying Wiki knowledge pages, list the proposed target paths, source evidence, and scope for the user to confirm unless the user has already specified an exact scope below.',
+    'Do not treat draft prose in notes/ as authoritative evidence. When updating Wiki files, follow AGENTS.md commit boundaries: stage only Wiki knowledge changes (raw/, entities/, concepts/, comparisons/, queries/, index.md, log.md) and never mix in-progress notes/ edits into a Wiki commit.',
+    'After any Wiki page is created or updated, link its relative path back into this work frontmatter sources[] and validate the work file.',
+    note ? `User note: ${note}` : '',
+  ].filter(Boolean).join('\n')
+  const result = await chatTurn(ctx, store, desk, { focusId: id, message, expectedContent: body.expectedContent ?? {} })
+  return { ...result, id, mode }
 }
 
 async function handleUpload(req, store, res) {
@@ -436,6 +486,14 @@ async function route(ctx, store, desk, req, res) {
     case 'wiki/preview': return json(res, 200, await readWikiPagePreview(store.notes.wikiRoot, body.path))
     case 'wiki/work': return jsonState(res, store, await createWorkFromWiki(store, body))
     case 'wiki/attach': return jsonState(res, store, await attachWikiSources(store, body))
+    case 'wiki/bundle': return jsonState(res, store, await bundleWorkForWiki(store, body))
+    case 'wiki/promote': return jsonState(res, store, await promoteWorkToWiki(ctx, store, desk, body))
+    case 'wiki/blog-entry': {
+      const state = await store.read()
+      const item = state.items.find(row => row.id === body.id)
+      if (!item) return json(res, 404, { error: tr('作品不存在：{id}', { id: body.id }) })
+      return json(res, 200, buildBlogPublicationEntry(item, state.mediaReferences))
+    }
     case 'skills/learn': {
       if (body.workId !== undefined && (typeof body.workId !== 'string' || !body.workId.trim())
         || body.feedback !== undefined && (typeof body.feedback !== 'string' || body.feedback.length > 20000)) return json(res, 400, { error: tr('请选择作品，修改总结最多 20000 字') })

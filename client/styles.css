@@ -881,7 +881,15 @@ button.md-stamp:not(:disabled):hover { transform: scale(1.08) rotate(-2deg); }
 .md-wiki-trigger { display: inline-flex; align-items: center; gap: 5px; height: 28px; padding: 0 11px; border-radius: 999px; font-size: 12.5px; color: var(--ink2); background: var(--glass); box-shadow: inset 0 0 0 .5px var(--line-strong); transition: background .15s, color .15s; }
 .md-wiki-trigger:hover { background: var(--hover); color: var(--ink); }
 .md-hero-wiki-suggest { margin-top: 10px; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 12px; line-height: 18px; }
-.md-wiki-studio-bar { margin: 4px 0 6px; display: flex; align-items: center; gap: 8px; }
+.md-wiki-studio-bar { margin: 4px 0 6px; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.md-wiki-pub-row { display: flex; align-items: center; gap: 6px; margin: 4px 0 8px; }
+.md-wiki-pub-row input { flex: 1; min-width: 0; height: 28px; padding: 0 8px; border-radius: var(--r-sm); border: 1px solid var(--line); background: var(--bg); font-size: 12px; }
+.md-wiki-blog-box { margin: 6px 0 8px; padding: 8px 10px; border-radius: var(--r-sm); background: var(--bg); box-shadow: inset 0 0 0 1px var(--line); }
+.md-wiki-blog-box summary { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12px; color: var(--ink2); cursor: pointer; }
+.md-wiki-blog-box textarea { width: 100%; margin-top: 6px; border: 0; background: transparent; resize: vertical; font-size: 12px; line-height: 17px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+.md-wiki-warnings { margin: 6px 0 0; padding-left: 16px; list-style: disc; font-size: 11.5px; line-height: 17px; color: var(--dsw-alias-label-warning, #b45309); }
+.md-wiki-promote { display: flex; flex-direction: column; gap: 10px; padding: 0 18px 18px; }
+.md-wiki-promote textarea { width: 100%; padding: 8px 10px; border-radius: var(--r-sm); border: 1px solid var(--line); background: var(--bg); font-size: 13px; }
 .md-wiki-picker { display: flex; flex-direction: column; gap: 10px; padding: 0 18px 18px; max-height: min(76vh, 680px); }
 .md-wiki-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .md-wiki-search { flex: 1; min-width: 180px; display: flex; align-items: center; gap: 6px; height: 32px; padding: 0 10px; border-radius: var(--r-sm); background: var(--bg); box-shadow: inset 0 0 0 1px var(--line); }

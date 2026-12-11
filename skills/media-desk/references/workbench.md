@@ -14,6 +14,8 @@
 
 登记链接后立即使用实际生效的 llm-wiki 摄取，绑定作品的 Wiki 根目录。保存原文来源并关联作品 sources，包含 title、reference、date、limitations 和可用的 url。仅保存来源是有效结果，短期热点不强制创建知识综合页。摄取失败保留灵感、链接、备注及缺口；只存链接不算成功。用 update_item 更新 captureStatus（complete 或 failed）及 captureError，先核对实际来源文件。轮次结束仍未上报时，插件逐个读取 sources 中的 reference：全部可读且非空则记为 complete，否则记为 failed。同一链接已登记时插件直接打开原作品，不新建作品，摄取失败从原作品重试。
 
-也可以直接从绑定 Wiki 已有的知识页（`entities/`、`concepts/`、`comparisons/`、`queries/`、`raw/`）或近期摄取日志发起新选题，并将选中页面写入作品的 `sources`；成稿阶段优先从这些预关联的 Wiki 页面与底层原始来源展开研究。
+也可以直接从绑定 Wiki 已有的知识页（`entities/`、`concepts/`、`comparisons/`、`queries/`、`raw/`）或近期摄取日志发起新选题，并将选中页面写入作品的 `sources`（frontmatter 同步派生 Obsidian 可识别的 `wikiLinks`）；成稿阶段优先从这些预关联的 Wiki 页面与底层原始来源展开研究。
+
+作品定稿后可将已接受的封面/配图与 `[[wikilinks]]` 关联区写入 `notes/works/<标题>.md` 便于在 Wiki/Obsidian 直接预览，也可记录 `publishedUrl` 或导出 `publications.json` 候选条目；若创作过程中产生了有证据支撑的新来源或可复用对比分析，须经用户明确确认后通过 `llm-wiki` 沉淀回 `raw/`、`comparisons/` 或 `queries/`，不把口播或观点草稿直接写入知识页。
 
 查询请求只查询，不自动登记作品。来源摄取日志由 Wiki 维护，普通灵感和稿件编辑由插件维护导航与版本，不逐次写根知识日志。

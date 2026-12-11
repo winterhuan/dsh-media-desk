@@ -14,7 +14,7 @@ export function statusLabel(status) {
 }
 
 const ITEM_FIELDS = {
-  title: 'text', body: 'text', kind: 'kind', url: 'url', source: 'text', tags: 'list', status: 'status', angleId: 'id',
+  title: 'text', body: 'text', kind: 'kind', url: 'url', publishedUrl: 'url', source: 'text', tags: 'list', status: 'status', angleId: 'id',
   personaIds: 'list', parentId: 'id', rel: 'text', scheduledAt: 'date', platform: 'platform', pinned: 'bool', media: 'media', pos: 'pos', score: 'num',
   language: 'language', styleId: 'id', captureStatus: 'capture', captureError: 'text', reviewPath: 'text',
 }
