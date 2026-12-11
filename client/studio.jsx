@@ -97,16 +97,17 @@ function ProgressCard({ production, live, settings }) {
   )
 }
 
-/** 灵感的正文：墙上卡片里看得见的那段，进了工作区也要在。长的先收起几行。 */
+/** 灵感的正文：尚未成稿时显示灵感笔记；成稿后正文已在右侧展示，避免在窄对话栏重复撑满页面。 */
 function IdeaBody({ item, disabled }) {
   const body = item.body ?? ''
+  const hasManuscript = Boolean(item.production?.article || item.production?.completionKey)
   const long = body.length > 90 || body.split('\n').length > 4
   const [open, setOpen] = React.useState(false)
   React.useEffect(() => setOpen(false), [item.id])
-  if (!body) return null
+  if (!body || hasManuscript) return null
   return (
     <div className="md-idea-body-wrap">
-      <div className={`md-idea-body-clip ${long && !open ? 'is-clipped' : ''}`} onFocus={() => setOpen(true)}>
+      <div className={`md-idea-body-clip ${long && !open ? 'is-clipped' : ''}`}>
         <AutoText key={item.id} className="md-idea-body" label={t('灵感正文')} value={body} content={item.content} disabled={disabled} onCommit={(next, version) => dispatchOps([{ op: 'update_item', id: item.id, body: next }], { label: t('修改正文'), silent: true, expectedContent: version ? { [item.id]: version } : {} })} />
       </div>
       {long ? <button type="button" className="md-link-btn" aria-expanded={open} onClick={() => setOpen(value => !value)}>{open ? t('收起') : t('展开全文')}</button> : null}
@@ -309,6 +310,14 @@ function ArticleTile({ item, open, onToggle, onView, tileRef }) {
   const [saveError, setSaveError] = React.useState(null)
   const [picked, setPicked] = React.useState(null)
   const article = content ? item.body ?? '' : production?.article ?? ''
+  const displayTitle = item.title || production?.title || ''
+  // 如果正文首行恰好重复了与标题一致的一级标题，仅在展示时去重，不改动文件字节
+  const renderedArticle = React.useMemo(() => {
+    if (!article) return ''
+    const match = /^\s*#\s+(.+?)\r?\n+/.exec(article)
+    if (match && match[1].trim() === displayTitle.trim()) return article.slice(match[0].length)
+    return article
+  }, [article, displayTitle])
   const changed = editor?.version && content && (editor.version.revision !== content.revision || editor.version.sha256 !== content.sha256)
   // 写完之后回到开头，从第一句读起
   React.useEffect(() => {
@@ -423,8 +432,8 @@ function ArticleTile({ item, open, onToggle, onView, tileRef }) {
         <textarea className="md-article-edit" aria-label={content ? t('正文') : t('脚本')} value={editor.text} disabled={saving} onChange={e => setEditor(current => ({ ...current, text: e.target.value }))} />
       ) : article ? (
         <div className="md-article-scroll" ref={scroller} onMouseUp={onMouseUp} onScroll={() => setPicked(null)}>
-          <h1 className="md-article-title">{item.title || production?.title}</h1>
-          {open ? <ArticleBody production={production} text={article} onView={onView} proseClass={`md-prose is-${production?.format === 'article' ? 'article' : 'script'}`} /> : <div className={`md-prose is-${production?.format === 'article' ? 'article' : 'script'}`} dangerouslySetInnerHTML={{ __html: renderMarkdown(article) }} />}
+          <h1 className="md-article-title">{displayTitle}</h1>
+          <ArticleBody production={production} text={renderedArticle} onView={onView} proseClass={`md-prose is-${production?.format === 'article' ? 'article' : 'script'}`} />
         </div>
       ) : content ? ready && <p className="md-note-status md-muted">{t('正文为空，点击直接修改开始写作')}</p> : (
         <div className={`md-skeleton ${running ? '' : 'is-still'}`} aria-hidden="true">{Array.from({ length: 12 }, (_, i) => <i key={i} />)}</div>
@@ -796,8 +805,7 @@ export function Studio({ openSession, retainSession, SessionProvider, renderSlot
           head={(
             <>
               <IconButton icon="chevL" label={t('返回灵感')} onClick={closeItem} />
-              <h2>{t('作品助手')} · {item.title}</h2>
-              <span style={{ flex: 1 }} />
+              <h2 title={`${t('作品助手')} · ${item.title}`}>{t('作品助手')} · {item.title}</h2>
               <NativeSessionButton workId={item.id} openSession={openSession} />
             </>
           )}

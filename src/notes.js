@@ -439,8 +439,10 @@ export class Notes {
   }
 
   project(item, metadata, body) {
+    const wikiLinks = deriveWikiLinks(metadata.sources)
     Object.assign(item, { title: metadata.title, tags: metadata.tags, language: metadata.language, body, createdAt: metadata.createdAt,
       noteMetadata: structuredClone(metadata),
+      wikiLinks,
       publishedUrl: metadata.publishedUrl ?? null,
       source: metadata.sources[0]?.label ?? '', url: metadata.sources[0]?.url ?? null })
   }

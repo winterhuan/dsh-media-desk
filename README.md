@@ -27,7 +27,7 @@ Install the fixed Git release into a separate DSH `0.2.3-alpha.4` Web profile an
 
 ```sh
 dsh --profile media-desk-dev --from-default-profile web --dump-config
-dsh plugin --profile media-desk-dev add github:winterhuan/dsh-media-desk#v2.7.0-winter.19
+dsh plugin --profile media-desk-dev add github:winterhuan/dsh-media-desk#v2.7.0-winter.20
 dsh --profile media-desk-dev --port 0 --no-open
 ```
 

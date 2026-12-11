@@ -159,7 +159,7 @@ async function addFromUrl(ctx, store, body, signal) {
   try {
     const result = await chatTurn(ctx, store, ctx.mediaDesk, { focusId: id, captureWorkId: id,
       message: 'Use media-desk workbench.md and the effective llm-wiki skill to ingest this link now: ' + url
-        + '\nPreserve the registered idea and notes. Store acquired source text in the bound Wiki, then write sources[{title,reference,date,limitations,url}] into the work frontmatter. Source-only ingestion is sufficient; do not require a synthesis page. After validating the work, use update_item to set captureStatus complete (only after actual source files exist) or failed with captureError describing missing material. Return saved paths and gaps.' })
+        + '\nPreserve the registered idea and notes. Store acquired source text in the bound Wiki, then write sources[{title,reference,date,limitations,url}] and matching wikiLinks["[[path-without-md|title]]"] into the work frontmatter. Source-only ingestion is sufficient; do not require a synthesis page. After validating the work, use update_item to set captureStatus complete (only after actual source files exist) or failed with captureError describing missing material. Return saved paths and gaps.' })
     return { ...result, id }
   } catch (error) {
     await store.mutate('摄取未完成', draft => { const item = draft.items.find(row => row.id === id); item.captureStatus = 'failed'; item.captureError = error.message })
