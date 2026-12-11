@@ -54,12 +54,12 @@
       },
       "versions": [
         {
-          "version": "2.7.0-winter.19",
-          "publishTimestamp": 1796982462,
+          "version": "2.7.0-winter.20",
+          "publishTimestamp": 1796994307,
           "source": {
             "type": "git",
             "url": "https://github.com/winterhuan/dsh-media-desk",
-            "commit": "ea3a3bd1237f6393c8dcf6565a5d74e8294ff72f"
+            "commit": "48fd111bf6c07fe76d693650804e14a0634d30ff"
           },
           "engines": {
             "node": ">=20",
