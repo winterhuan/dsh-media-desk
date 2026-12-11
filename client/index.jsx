@@ -169,7 +169,7 @@ function Desk({ openSession, retainSession, SessionProvider, renderSlot, initial
           {ready ? <SampleBadge /> : null}
           {ready ? <IconButton icon="book" label={t('从 Wiki 选题')} onClick={() => setDesk({ wikiPicker: { mode: 'create' } })} /> : null}
           {ready ? <IconButton icon="save" label={t('恢复保存与迁移')} onClick={() => setDesk({ notesRecovery: true })} /> : null}
-          {ready ? <NativeSessionButton openSession={openSession} /> : null}
+          {ready ? <NativeSessionButton openSession={openSession} compact /> : null}
           {ready ? <UpdateBadge /> : null}
           <IconButton icon="gear" label={t('设置')} onClick={() => setDesk({ settingsOpen: true })} />
           {showDock ? null : <button type="button" className="md-open-dock" onClick={() => setDesk({ dockOpen: true })}><Icon name="chat" size={15} />{t('助手')}</button>}
@@ -181,7 +181,7 @@ function Desk({ openSession, retainSession, SessionProvider, renderSlot, initial
         </main>
         {ready ? <Studio openSession={openSession} retainSession={retainSession} SessionProvider={SessionProvider} renderSlot={renderSlot} initializeDraft={initializeDraft} /> : null}
       </div>
-      {ready && showDock ? <ChatDock retainSession={retainSession} SessionProvider={SessionProvider} renderSlot={renderSlot} initializeDraft={initializeDraft} /> : null}
+      {ready && showDock ? <ChatDock openSession={openSession} retainSession={retainSession} SessionProvider={SessionProvider} renderSlot={renderSlot} initializeDraft={initializeDraft} /> : null}
       {ready ? <CaptureDialog /> : null}
       <FormDialog />
       {ready ? <NotesRecoveryDialog /> : null}

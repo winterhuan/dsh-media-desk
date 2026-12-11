@@ -2,6 +2,7 @@
 import React from 'react'
 import { openNativeSession, newNativeConversation, retryNativeSession, report, setDesk, useDesk } from './desk.js'
 import { t } from './i18n.js'
+import { NativeSessionButton } from './native-session.jsx'
 import { IconButton } from './ui.jsx'
 
 /** Bind one ordinary Session reference for the visible work/global panel. */
@@ -67,8 +68,8 @@ export function NativeConversation({ useSession, useConversation, renderFactoryS
 }
 
 /** The global assistant has a Session separate from every work. */
-export function ChatDock(props) {
+export function ChatDock({ openSession, ...props }) {
   return <aside className="md-dock" aria-label={t('对话助手')}>
-    <ChatPanel {...props} head={<><h2>{t('工作台助手')}</h2><span className="md-grow" /><IconButton icon="close" label={t('收起对话')} onClick={() => setDesk({ dockOpen: false })} /></>} />
+    <ChatPanel {...props} head={<><h2>{t('工作台助手')}</h2><span className="md-grow" />{openSession ? <NativeSessionButton openSession={openSession} /> : null}<IconButton icon="close" label={t('收起对话')} onClick={() => setDesk({ dockOpen: false })} /></>} />
   </aside>
 }
