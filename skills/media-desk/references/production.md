@@ -14,7 +14,7 @@ Read writing preferences before planning. Research the relevant Wiki with llm-wi
 
 Write a complete Markdown article in natural paragraphs, or a spoken script with one sentence per line, based on the plan, facts and sources. Use this task's recorded writing preferences. Check every enabled rule and fix violations before delivery.
 
-沿 llm-wiki 的写作指引按需读取 chinese-article-writer 或用户指定写作技能，保留作品体裁；局部修改不重走整篇研究。不默认叠加多套写作技能。研究、写作与选定媒体连续推进，仅缺关键定位时追问。
+沿 llm-wiki 的写作指引按需读取 article-writer 或用户指定写作技能，保留作品体裁；局部修改不重走整篇研究。不默认叠加多套写作技能。研究、写作与选定媒体连续推进，仅缺关键定位时追问。
 
 Agent 直接写入当前正文文件。每条规则记录适用或不适用的判断及具体段落依据，不能把发现的违规留给用户修复。事实、引用与来源另行核对；完整结构和合法字段不证明语义正确。完成后运行文件校验，修复错误，再读取写后版本。用 media_desk_complete 提交 requestId、expectedContent、plan 与 result.sources/ruleChecks；标题及来源必须与文件一致，不提交正文副本。独立模式使用 commit source:file，见 plugin-adapter.md。完成回执立即生效，不依赖最后一条回复成功；没有回执的文件保留为草稿。首次接受固定 AI 原稿，后续编辑不更换它。
 
