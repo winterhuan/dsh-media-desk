@@ -55,7 +55,7 @@ export function ChatPanel({ itemId = null, head, top, retainSession, SessionProv
   return <div className="md-chat">
     <header className="md-dock-head">{head}<IconButton icon="refresh" label={t('开始新对话')} disabled={restarting} onClick={() => restart()} /></header>
     {top}
-    {error ? <div role="status"><p className="md-msg-error">{error.message}</p>{error.canRetry ? <button type="button" className="md-btn is-small" disabled={restarting} onClick={() => restart(true)}>{t('重试建立关联')}</button> : null}</div> : binding?.itemId === itemId ? <SessionProvider session={binding.reference}>{renderSlot('media-desk.conversation', {})}</SessionProvider> : <div className="md-loading" aria-busy="true" />}
+    {error ? <div role="status"><p className="md-msg-error">{error.message}</p>{error.canRetry ? <button type="button" className="md-btn is-small" disabled={restarting} onClick={() => restart(true)}>{t('重试建立关联')}</button> : null}{['association/preset-changed', 'association/workspace-changed'].includes(error.code) ? <button type="button" className="md-btn is-small" disabled={restarting} onClick={() => restart(false)}>{t('开始新对话')}</button> : null}</div> : binding?.itemId === itemId ? <SessionProvider session={binding.reference}>{renderSlot('media-desk.conversation', {})}</SessionProvider> : <div className="md-loading" aria-busy="true" />}
   </div>
 }
 

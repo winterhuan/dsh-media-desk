@@ -261,3 +261,26 @@ test('冷启动先从原生入口继续同一 Session，llm-wiki 读取原 Wiki 
   assert.equal(restored.value.association.model.model, 'native-second')
   assert.equal((await readFile(join(otherWiki, 'index.md'), 'utf8')), 'WRONG_AMBIENT_WIKI\n')
 })
+
+test('空白创作会话被工作区复用切到 standard 后，再次打开自动恢复原创作组合', { timeout: 180000 }, async t => {
+  const runtime = await nativeRuntime(t)
+  await runtime.start()
+  const opened = await runtime.host('sessions/open', { workId: null })
+  assert.equal(opened.status, 200, JSON.stringify(opened.value))
+  const association = opened.value.association
+
+  // 模拟 DSH 工作区空白会话复用将未发消息的创作会话切为默认 standard
+  const reused = await runtime.rpc('session/create', { request: { workspaceId: association.workspaceId, sessionId: association.sessionId } })
+  assert.equal(reused.ok, true, JSON.stringify(reused))
+  assert.equal(reused.value.sessionId, association.sessionId)
+  assert.equal(reused.value.agentPreset, 'standard')
+
+  // 再次打开全局会话应自动恢复为 media-desk-creative 而不报 preset-changed
+  const recovered = await runtime.host('sessions/open', { workId: null })
+  assert.equal(recovered.status, 200, JSON.stringify(recovered.value))
+  assert.equal(recovered.value.association.sessionId, association.sessionId)
+  assert.equal(recovered.value.association.preset, 'media-desk-creative')
+  const log = await runtime.events(association.sessionId)
+  const lastPreset = [...log].reverse().find(event => event.type === 'agent-preset/selected')
+  assert.equal(lastPreset?.data?.agentPreset, 'media-desk-creative')
+})

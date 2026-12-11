@@ -211,6 +211,13 @@ export class NativeSessions {
     return { ...structuredClone(bound), model: { ...resolved.agent.model.current() } }
   }
 
+  isBlankSession(session) {
+    const agents = this.ctx.get('agents')
+    if (!agents || typeof agents.turnBoundaryOf !== 'function') return false
+    const boundary = agents.turnBoundaryOf(session)
+    return boundary.openTurnStartSeq === null && boundary.lastTurn === 0
+  }
+
   async restore(saved) {
     if (saved.dshHome !== this.home) throw failure('association/wrong-home', tr('此会话属于另一个 DSH home，请恢复原来的运行环境'))
     if (saved.status !== 'bound') throw this.pendingError(saved)
@@ -218,6 +225,19 @@ export class NativeSessions {
     await this.preset()
     const resolved = await this.service('sessionController').resolveAgent(saved.sessionId)
     if (resolved.error) throw failure(resolved.error.code, resolved.error.message, 503)
+    const presets = this.service('agentPresets')
+    // DSH workspace blank-session reuse can switch an unused creative blank to the default preset;
+    // restore the bound creative preset automatically while the session is still blank.
+    if (presets.composedPreset(resolved.agent.ctx) !== saved.preset
+      && typeof presets.select === 'function'
+      && this.isBlankSession(resolved.agent.session)) {
+      try {
+        await presets.select(resolved.agent, saved.preset)
+        await this.ctx.get('sessions')?.flush?.(resolved.agent.session)
+      } catch {
+        // Fall through to requireAssociation so the caller receives the structured mismatch error.
+      }
+    }
     this.requireAssociation(resolved.agent)
     return { ...structuredClone(saved), model: { ...resolved.agent.model.current() } }
   }
