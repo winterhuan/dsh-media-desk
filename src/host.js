@@ -27,13 +27,14 @@ import { WriteOwner } from './write-owner.js'
 import { pruneNotesHistory } from './notes-history.js'
 import { SkillDesk } from './skill-desk.js'
 import { createVersionCheck } from './version.js'
+import { buildWikiSource, readWikiOverview, readWikiPagePreview, searchWikiPages } from './wiki.js'
 
 const ASSETS_DIR = join(dirname(fileURLToPath(import.meta.url)), '..', 'assets')
 const MAX_JSON = 4_000_000
 const MAX_UPLOAD = 250_000_000
 const MIME = { '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.png': 'image/png', '.webp': 'image/webp', '.gif': 'image/gif', '.mp4': 'video/mp4', '.webm': 'video/webm', '.mov': 'video/quicktime' }
 const UPLOAD_EXT = Object.fromEntries(Object.entries(MIME).filter(([ext]) => ext !== '.jpeg').map(([ext, type]) => [type, ext]))
-const SERIAL_ROUTES = new Set(['ops', 'undo', 'settings', 'upload', 'produce', 'produce/regen', 'produce/save', 'skills/export', 'notes/register', 'notes/relink', 'notes/retry', 'notes/resolve', 'notes/version', 'notes/saves', 'notes/migrate', 'notes/migrations', 'notes/language', 'sessions/open', 'sessions/retry', 'sessions', 'state', 'production'])
+const SERIAL_ROUTES = new Set(['ops', 'undo', 'settings', 'upload', 'produce', 'produce/regen', 'produce/save', 'skills/export', 'notes/register', 'notes/relink', 'notes/retry', 'notes/resolve', 'notes/version', 'notes/saves', 'notes/migrate', 'notes/migrations', 'notes/language', 'sessions/open', 'sessions/retry', 'sessions', 'state', 'production', 'wiki/work', 'wiki/attach'])
 const editsPreferenceText = ops => (Array.isArray(ops) ? ops : []).some(op => op?.op === 'update_style'
   || op?.op === 'update_skill' && ['name', 'rule', 'source', 'evidence'].some(key => op[key] !== undefined))
 
@@ -166,6 +167,68 @@ async function addFromUrl(ctx, store, body, signal) {
   }
 }
 
+async function createWorkFromWiki(store, body) {
+  const paths = Array.isArray(body.paths) ? [...new Set(body.paths.filter(p => typeof p === 'string' && p.trim()).map(p => p.trim()))].slice(0, 12) : []
+  const wikiRoot = store.notes.wikiRoot
+  const resolved = []
+  for (const path of paths) resolved.push(await buildWikiSource(wikiRoot, path))
+  const rawTitle = typeof body.title === 'string' ? body.title.trim() : ''
+  const title = (rawTitle || resolved[0]?.source.title || '').slice(0, 120)
+  if (!title) throw Object.assign(new Error(tr('请至少选择一个 Wiki 页面或填写选题标题')), { status: 400 })
+  const note = typeof body.body === 'string' ? body.body.trim().slice(0, 40000) : ''
+  const mergedTags = Array.isArray(body.tags) && body.tags.length
+    ? body.tags.filter(tag => typeof tag === 'string' && tag.trim()).slice(0, 12)
+    : [...new Set(resolved.flatMap(entry => entry.tags))].slice(0, 8)
+  const sources = resolved.map(entry => entry.source)
+  const added = await store.mutate(tr('从 Wiki 创建选题'), draft => {
+    const applied = applyOps(draft, [{
+      op: 'add_item',
+      kind: 'note',
+      title,
+      body: note,
+      source: 'Wiki',
+      tags: mergedTags,
+      language: body.language ?? (currentLang() === 'en' ? 'en' : 'zh'),
+    }])
+    const id = applied.receipts[0]?.target
+    const item = draft.items.find(row => row.id === id)
+    if (item && sources.length) {
+      item.noteMetadata = { ...(item.noteMetadata ?? {}), sources }
+    }
+    return { ...applied, id, state: draft }
+  }, { undoable: false })
+  return { id: added.id, sourcesCount: sources.length }
+}
+
+async function attachWikiSources(store, body) {
+  const id = typeof body.id === 'string' ? body.id.trim() : ''
+  const paths = Array.isArray(body.paths) ? [...new Set(body.paths.filter(p => typeof p === 'string' && p.trim()).map(p => p.trim()))].slice(0, 12) : []
+  if (!id || !paths.length) throw Object.assign(new Error(tr('请选择作品和至少一个 Wiki 页面')), { status: 400 })
+  const current = (await store.read()).items.find(row => row.id === id)
+  if (!current) throw Object.assign(new Error(tr('作品不存在：{id}', { id })), { status: 404 })
+  const wikiRoot = current.content?.wikiRoot ?? store.notes.wikiRoot
+  const resolved = []
+  for (const path of paths) resolved.push(await buildWikiSource(wikiRoot, path))
+  const result = await store.mutate(tr('关联 Wiki 来源'), draft => {
+    const item = draft.items.find(row => row.id === id)
+    if (!item) throw Object.assign(new Error(tr('作品不存在：{id}', { id })), { status: 404 })
+    const existing = Array.isArray(item.noteMetadata?.sources) ? [...item.noteMetadata.sources] : []
+    const seen = new Set(existing.map(row => row?.reference).filter(Boolean))
+    let added = 0
+    for (const entry of resolved) {
+      if (seen.has(entry.source.reference)) continue
+      seen.add(entry.source.reference)
+      existing.push(entry.source)
+      added += 1
+    }
+    if (added > 0) {
+      item.noteMetadata = { ...(item.noteMetadata ?? {}), sources: existing.slice(0, 24) }
+    }
+    return { added, state: draft }
+  }, { undoable: false, expectedContent: body.expectedContent ?? {} })
+  return { id, added: result.added }
+}
+
 async function handleUpload(req, store, res) {
   const type = (req.headers['content-type'] || '').split(';')[0].trim().toLowerCase()
   const ext = UPLOAD_EXT[type]
@@ -217,6 +280,16 @@ async function route(ctx, store, desk, req, res) {
     }
     if (path === 'settings') return json(res, 200, { ...publicSettings(await desk.settings.read(), Boolean(imageTool(ctx))), defaultExportDir: defaultExportDir() })
     if (path === 'insights') return json(res, 200, computeInsights(await store.read()))
+    if (path === 'wiki/overview') {
+      const limit = Number.parseInt(url.searchParams.get('recent') ?? '12', 10)
+      return json(res, 200, await readWikiOverview(store.notes.wikiRoot, { recentLimit: Number.isFinite(limit) ? limit : 12 }))
+    }
+    if (path === 'wiki/search') {
+      const q = url.searchParams.get('q') ?? ''
+      const topic = url.searchParams.get('topic') ?? ''
+      const limit = Number.parseInt(url.searchParams.get('limit') ?? '12', 10)
+      return json(res, 200, await searchWikiPages(store.notes.wikiRoot, q, { topic, limit: Number.isFinite(limit) ? limit : 12 }))
+    }
     return json(res, 404, { error: tr('接口不存在') })
   }
   if (method !== 'POST') return json(res, 405, { error: tr('不支持的方法') })
@@ -360,6 +433,9 @@ async function route(ctx, store, desk, req, res) {
       return json(res, 200, { src: `media-desk/files/${name}` })
     }
     case 'capture-url': return jsonState(res, store, await addFromUrl(ctx, store, body, desk.ownership.signal))
+    case 'wiki/preview': return json(res, 200, await readWikiPagePreview(store.notes.wikiRoot, body.path))
+    case 'wiki/work': return jsonState(res, store, await createWorkFromWiki(store, body))
+    case 'wiki/attach': return jsonState(res, store, await attachWikiSources(store, body))
     case 'skills/learn': {
       if (body.workId !== undefined && (typeof body.workId !== 'string' || !body.workId.trim())
         || body.feedback !== undefined && (typeof body.feedback !== 'string' || body.feedback.length > 20000)) return json(res, 400, { error: tr('请选择作品，修改总结最多 20000 字') })

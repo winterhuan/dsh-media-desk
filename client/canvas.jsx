@@ -1,7 +1,7 @@
 // 首页：一句话记一个灵感。灵感可以散落在空间里，也可以按时间排成信息流。
 import React from 'react'
 import { Card, openCapture } from './card.jsx'
-import { captureFiles, captureUrl, dispatchOps, openItem, setDesk, useDesk } from './desk.js'
+import { attachWikiToWork, captureFiles, captureUrl, dispatchOps, openItem, searchWiki, setDesk, useDesk } from './desk.js'
 import { plural, t } from './i18n.js'
 import { Icon, IconButton, Segmented } from './ui.jsx'
 import { MiniStamps } from './stamps.jsx'
@@ -79,6 +79,7 @@ function Hero() {
   const streak = computeStreak(items)
   const pic = list => list.map(posterOf).find(Boolean)
   const related = useDesk(s => s.related)
+  const wikiSuggestions = useDesk(s => s.wikiSuggestions)
   const [text, setText] = React.useState('')
   const submit = async (event) => {
     event.preventDefault()
@@ -86,10 +87,25 @@ function Hero() {
     if (!value) return
     setText('')
     if (/^https?:\/\//i.test(value)) return captureUrl(value)
-    // 记下的同时，把提到同一件事的旧灵感拉到眼前
+    // 记下的同时，把提到同一件事的旧灵感拉到眼前，并异步查找绑定 Wiki 的相关知识页
     const ids = relatedIdeas(roots, value)
-    setDesk({ related: ids.length ? { query: value, ids, newId: null } : null })
-    await dispatchOps([{ op: 'add_item', kind: 'note', title: value.split(/[。！？\n]|[.!?](?=\s|$)/)[0].slice(0, 60), body: value.length > 60 ? value : '' }], { label: t('记下灵感') })
+    setDesk({ related: ids.length ? { query: value, ids, newId: null } : null, wikiSuggestions: null })
+    const res = await dispatchOps([{ op: 'add_item', kind: 'note', title: value.split(/[。！？\n]|[.!?](?=\s|$)/)[0].slice(0, 60), body: value.length > 60 ? value : '' }], { label: t('记下灵感') })
+    const newId = res?.receipts?.[0]?.target ?? null
+    if (newId) {
+      searchWiki(value, { limit: 4 }).then(data => {
+        if (data?.results?.length) setDesk({ wikiSuggestions: { workId: newId, query: value, items: data.results, attached: [] } })
+      }).catch(() => {})
+    }
+  }
+  const attachSuggested = async (path) => {
+    if (!wikiSuggestions?.workId || wikiSuggestions.attached.includes(path)) return
+    const ok = await attachWikiToWork(wikiSuggestions.workId, [path])
+    if (ok) {
+      setDesk(s => s.wikiSuggestions?.workId === wikiSuggestions.workId
+        ? { wikiSuggestions: { ...s.wikiSuggestions, attached: [...s.wikiSuggestions.attached, path] } }
+        : {})
+    }
   }
   const now = new Date()
   return (
@@ -107,6 +123,33 @@ function Hero() {
         <input value={text} onChange={e => setText(e.target.value)} placeholder={t('记下一个灵感，或贴一个链接')} aria-label={t('记下灵感')} />
         <button type="submit" className="md-send" aria-label={t('记下')} disabled={!text.trim()}><Icon name="send" size={15} /></button>
       </form>
+      <div className="md-hero-wiki-row">
+        <button type="button" className="md-wiki-trigger" onClick={() => setDesk({ wikiPicker: { mode: 'create', initialQuery: text.trim() } })}>
+          <Icon name="book" size={13} />{t('从 Wiki 选题')}
+        </button>
+      </div>
+      {wikiSuggestions?.items?.length ? (
+        <div className="md-hero-wiki-suggest" role="status">
+          <span className="md-muted">{t('Wiki 相关知识：')}</span>
+          {wikiSuggestions.items.map(page => {
+            const done = wikiSuggestions.attached.includes(page.path)
+            return (
+              <button
+                type="button"
+                key={page.path}
+                className={`md-wiki-chip ${done ? 'is-on' : ''}`}
+                disabled={done}
+                title={page.path}
+                onClick={() => attachSuggested(page.path)}
+              >
+                {done ? '✓ ' : '+ '}{page.title}
+              </button>
+            )
+          })}
+          <button type="button" className="md-inline-link" onClick={() => setDesk({ wikiPicker: { mode: 'attach', workId: wikiSuggestions.workId, initialQuery: wikiSuggestions.query } })}>{t('更多 Wiki…')}</button>
+          <button type="button" className="md-inline-link" onClick={() => setDesk({ wikiSuggestions: null })}>{t('关闭提示')}</button>
+        </div>
+      ) : null}
       {related ? (
         <p className="md-hero-related">
           <span>{t('找到 {n} 条相关的灵感，放在了旁边', { n: related.ids.length, s: plural(related.ids.length, '', 's') })}</span>

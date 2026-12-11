@@ -8,7 +8,7 @@ const BASE = 'media-desk/'
 let snapshot = {
   state: null, error: null,
   view: 'home', mode: 'scatter', focusId: null, sheetOrigin: null, dockOpen: true, studioDock: false, chatQuote: null, query: '', kindFilter: 'all', related: null,
-  live: {}, settings: null, settingsOpen: false, notesRecovery: false, toast: null, capture: null, dialog: null,
+  live: {}, settings: null, settingsOpen: false, notesRecovery: false, wikiPicker: null, wikiSuggestions: null, toast: null, capture: null, dialog: null,
 }
 const listeners = new Set()
 
@@ -314,6 +314,47 @@ export async function captureUrl(url, extra = {}) {
   } catch (err) {
     report(err)
     return null
+  }
+}
+
+export function fetchWikiOverview(recent = 12) {
+  return request(`wiki/overview?recent=${encodeURIComponent(recent)}`)
+}
+
+export function searchWiki(query, { topic = '', limit = 12 } = {}) {
+  const params = new URLSearchParams({ q: query ?? '', limit: String(limit) })
+  if (topic) params.set('topic', topic)
+  return request(`wiki/search?${params.toString()}`)
+}
+
+export function previewWikiPage(path) {
+  return request('wiki/preview', { path })
+}
+
+export async function createWorkFromWiki({ title = '', body = '', paths = [], tags } = {}) {
+  try {
+    const data = await request('wiki/work', { title, body, paths, tags })
+    installNotesState(data)
+    setDesk({ focusId: data.id, studioDock: true, wikiSuggestions: null })
+    toast(t(data.sourcesCount ? '已从 Wiki 创建选题并关联 {n} 个来源' : '已创建选题', { n: data.sourcesCount }))
+    return data.id
+  } catch (err) {
+    report(err)
+    return null
+  }
+}
+
+export async function attachWikiToWork(workId, paths) {
+  try {
+    const item = snapshot.state?.items.find(row => row.id === workId)
+    const expectedContent = item?.content ? { [workId]: { revision: item.content.revision, sha256: item.content.sha256 } } : {}
+    const data = await request('wiki/attach', { id: workId, paths, expectedContent })
+    installNotesState(data)
+    toast(t(data.added ? '已关联 {n} 个 Wiki 来源' : '所选 Wiki 页面已关联', { n: data.added }))
+    return true
+  } catch (err) {
+    report(err)
+    return false
   }
 }
 

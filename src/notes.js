@@ -98,7 +98,10 @@ export class Notes {
     let sources = item.noteMetadata?.sources ?? []
     if (!before || item.url !== before.url || item.source !== before.source) {
       const { url, label, ...details } = sources[0] ?? {}
-      sources = item.url || item.source ? [{ ...details, ...(item.url ? { url: item.url } : {}), ...(item.source ? { label: item.source } : {}) }, ...sources.slice(1)] : sources.slice(1)
+      const hasDetails = Object.keys(details).length > 0
+      sources = item.url || item.source || hasDetails
+        ? [{ ...details, ...(item.url ? { url: item.url } : {}), ...(item.source ? { label: item.source } : {}) }, ...sources.slice(1)]
+        : sources.slice(1)
     }
     const metadata = { ...item.noteMetadata, format: 1, kind: 'work', id: item.id, title: item.title,
       createdAt: item.createdAt, updatedAt: new Date().toISOString(), language: item.language ?? 'und',

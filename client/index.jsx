@@ -12,6 +12,7 @@ import { NativeSessionButton } from './native-session.jsx'
 import { NotesRecoveryDialog } from './notes.jsx'
 import { SettingsDialog } from './settings.jsx'
 import { Studio } from './studio.jsx'
+import { WikiPickerDialog } from './wiki.jsx'
 import css from './styles.css'
 import { lang, subscribeLang, t, useLang } from './i18n.js'
 import { updateUrl, useVersionInfo } from './version.js'
@@ -166,6 +167,7 @@ function Desk({ openSession, retainSession, SessionProvider, renderSlot, initial
           </nav>
           <span style={{ flex: 1 }} />
           {ready ? <SampleBadge /> : null}
+          {ready ? <IconButton icon="book" label={t('从 Wiki 选题')} onClick={() => setDesk({ wikiPicker: { mode: 'create' } })} /> : null}
           {ready ? <IconButton icon="save" label={t('恢复保存与迁移')} onClick={() => setDesk({ notesRecovery: true })} /> : null}
           {ready ? <NativeSessionButton openSession={openSession} /> : null}
           {ready ? <UpdateBadge /> : null}
@@ -183,6 +185,7 @@ function Desk({ openSession, retainSession, SessionProvider, renderSlot, initial
       {ready ? <CaptureDialog /> : null}
       <FormDialog />
       {ready ? <NotesRecoveryDialog /> : null}
+      {ready ? <WikiPickerDialog /> : null}
       {ready ? <SettingsDialog /> : null}
       <Toast />
     </div>

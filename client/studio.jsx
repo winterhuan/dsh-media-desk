@@ -638,6 +638,11 @@ function ManuscriptDetails({ item }) {
   return <div className="md-note-status">
     {item.production?.completionKey ? <p role="status">{t(item.production.acceptedSha256 === item.content?.sha256 ? '正文已完成' : '改稿已保存')}{selected.length ? ` · ${t('图片完成 {done}/{total}', { done: selected.filter(row => row.status === 'done').length, total: selected.length })}` : ''}</p>
       : item.body && <p>{t('草稿已保存')}</p>}
+    <div className="md-wiki-studio-bar">
+      <button type="button" className="md-btn is-small" onClick={() => setDesk({ wikiPicker: { mode: 'attach', workId: item.id } })}>
+        <Icon name="book" size={13} />{t('关联 Wiki 页面')}
+      </button>
+    </div>
     {sources.length ? <details><summary>{t('参考资料（{n}）', { n: sources.length })}</summary>{sources.map(({ source, index }) => <p key={index}>{source.title || source.label || source.url}<br />{source.reference ? <button type="button" className="md-link-btn" onClick={() => readSource(index)}>{t('查看 Wiki 来源')}</button> : null}{/^https?:\/\//.test(source.url ?? '') ? <> · <a href={source.url} target="_blank" rel="noreferrer">{t('原链接')}</a></> : null}{source.limitations ? <><br />{source.limitations}</> : null}</p>)}</details> : null}
     {item.reviewPath ? <button type="button" className="md-link-btn" onClick={() => readSource(null, true)}>{t('查看 Wiki 复盘')}</button> : null}
     {sourcePreview ? <details open><summary>{sourcePreview.path}</summary><textarea readOnly rows={8} aria-label={t('Wiki 来源正文')} value={sourcePreview.text} /></details> : null}

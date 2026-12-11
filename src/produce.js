@@ -186,7 +186,12 @@ export class Producer {
     if (this.closing) throw Object.assign(new Error(tr('Media Desk 正在关闭，请稍后重试')), { status: 503 })
     if (format !== undefined && !['script', 'article'].includes(format)) throw Object.assign(new Error(tr('体裁须为脚本或文章')), { status: 400 })
     if (withImages !== undefined && typeof withImages !== 'boolean') throw Object.assign(new Error(tr('请选择是否生成图片')), { status: 400 })
-    const stage = await this.native.request('production', id, 'Use media-desk references/production.md. Research with llm-wiki, write the registered file, validate it, then complete it with media_desk_complete. Media is scheduled by the plugin after completion.', { producer: true, data: { format, withImages } })
+    const work = (await this.store.read()).items.find(row => row.id === id)
+    const linked = (work?.noteMetadata?.sources ?? []).map(row => row?.reference).filter(ref => typeof ref === 'string' && ref.trim())
+    const wikiHint = linked.length
+      ? ` Start from the linked Wiki sources (${linked.slice(0, 8).join(', ')}) and their underlying raw sources before expanding via llm-wiki.`
+      : ''
+    const stage = await this.native.request('production', id, `Use media-desk references/production.md.${wikiHint} Research with llm-wiki, write the registered file, validate it, then complete it with media_desk_complete. Media is scheduled by the plugin after completion.`, { producer: true, data: { format, withImages } })
     return !stage.reused
   }
 
