@@ -54,29 +54,16 @@
       },
       "versions": [
         {
-          "version": "2.7.0-winter.21",
-          "publishTimestamp": 1797138597,
+          "version": "2.7.0-winter.22",
+          "publishTimestamp": 1797165054,
           "source": {
             "type": "git",
             "url": "https://github.com/winterhuan/dsh-media-desk",
-            "commit": "0ed0c505b0d154f8b2d6c45f35d0f2f53057a271"
+            "commit": "29d0d21e170a72a66e858ad7259093aac2225ba6"
           },
           "engines": {
             "node": ">=20",
             "dsh": "0.3.0-rc.1"
-          }
-        },
-        {
-          "version": "2.7.0-winter.20",
-          "publishTimestamp": 1796994307,
-          "source": {
-            "type": "git",
-            "url": "https://github.com/winterhuan/dsh-media-desk",
-            "commit": "48fd111bf6c07fe76d693650804e14a0634d30ff"
-          },
-          "engines": {
-            "node": ">=20",
-            "dsh": "0.2.3-alpha.4"
           }
         }
       ]
