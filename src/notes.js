@@ -986,6 +986,7 @@ export class Notes {
     const strip = item => {
       if (!item.content) return
       delete item.body
+      delete item.wikiLinks
       for (const key of METADATA) delete item[key]
       for (const draft of Object.values(item.drafts ?? {})) {
         delete draft.text
