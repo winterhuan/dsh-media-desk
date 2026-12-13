@@ -1,4 +1,4 @@
-import { bundleWikiArtifact, captureUrl, fetchBlogPublicationEntry, manuscriptVersion, readWorkSource } from './desk.js'
+import { bundleWikiArtifact, captureUrl, draftOutlineFromWiki, fetchBlogPublicationEntry, manuscriptVersion, readWorkSource } from './desk.js'
 // 作品会话、当前稿件与按需生成的视觉素材。
 import React from 'react'
 import { ChatPanel } from './chat.jsx'
@@ -125,11 +125,18 @@ function IdeaCard({ item, live, settings, choices, onChoices }) {
   const production = item.production
   const running = production?.status === 'running'
   const styles = useDesk(s => s.state.styles ?? [])
+  const wikiSkills = useDesk(s => s.wikiSkills ?? [])
   const defaultStyleId = useDesk(s => s.state.activeStyleId)
   const activeId = item.styleId === undefined ? defaultStyleId : item.styleId
   const withImages = choices.withImages
   const canStart = !production || !['running', 'done'].includes(production.status)
   const format = choices.format
+  const [outlining, setOutlining] = React.useState(false)
+  const startOutline = async () => {
+    if (outlining || running) return
+    setOutlining(true)
+    try { await draftOutlineFromWiki(item.id, format) } finally { setOutlining(false) }
+  }
   return (
     <div className="md-idea-card">
       <span className="md-idea-label">{t('灵感')} · {fmtDate(item.createdAt)}</span>
@@ -153,6 +160,7 @@ function IdeaCard({ item, live, settings, choices, onChoices }) {
           <span>{t('本作品风格')}</span>
           <select aria-label={t('风格')} value={activeId ?? ''} onChange={e => dispatchOps([{ op: 'update_item', id: item.id, styleId: e.target.value || null }], { label: t('切换风格'), silent: true })}>
             <option value="">{t('默认')}</option>
+            {wikiSkills.length ? <optgroup label={t('Wiki 写作技能')}>{wikiSkills.map(skill => <option key={skill.id} value={skill.id}>📚 {skill.name}{skill.checkerScript ? ` · ${t('含检查器')}` : ''}</option>)}</optgroup> : null}
             {styles.some(style => !style.preset) ? <optgroup label={t('我的风格')}>{styles.filter(style => !style.preset).map(style => <option key={style.id} value={style.id}>{styleIcon(style)} {style.name}</option>)}</optgroup> : null}
             {STYLE_CATEGORIES.map(name => <optgroup key={name} label={t(name)}>{styles.filter(style => style.preset && style.category === name).map(style => <option key={style.id} value={style.id}>{styleIcon(style)} {style.name}</option>)}</optgroup>)}
           </select>
@@ -160,6 +168,7 @@ function IdeaCard({ item, live, settings, choices, onChoices }) {
       ) : null}
       {canStart ? <div className="md-go-row">
         <button type="button" className="md-go" onClick={() => runProduce(item.id, choices)}>{t('一键成稿')}</button>
+        <button type="button" className="md-btn is-small md-outline-btn" disabled={outlining} title={t('先结合 Wiki 机制、反例与争议点拟出候选角度和提纲，确认后再成稿')} onClick={startOutline}>{outlining ? t('拟纲中…') : t('先拟提纲')}</button>
         <label className="md-go-option"><input type="checkbox" checked={withImages} onChange={e => onChoices({ withImages: e.target.checked })} />{t('生成图片')}</label>
       </div> : null}
       {running ? <ProgressCard production={{ ...production, id: item.id }} live={live} settings={settings} /> : null}

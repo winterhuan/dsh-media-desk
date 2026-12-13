@@ -4,7 +4,7 @@
 
 ## 研究与策划
 
-Read writing preferences before planning. If the work already links Wiki pages in `sources`, read those pages and their underlying raw sources first, then expand through the bound Wiki with llm-wiki as needed. Research the relevant Wiki with llm-wiki, verify sources and prepare a production plan. Use selected material, style and active rules within their scope. Read the selected author sample and follow its expression, sentence breaks, reasoning, storytelling and transitions; do not copy its claims or wording. Return dated sources and evidence limits.
+Read writing preferences before planning. If the work already links Wiki pages in `sources`, read those pages and their underlying raw sources first, then expand through the bound Wiki with llm-wiki (using `.agents/skills/llm-wiki/scripts/wiki-lint.py query <keyword>` when present to surface counterexamples, boundaries and `contested` notes). If an outline or angle was already agreed in the current conversation (for example via `content-research-writer`), follow it directly. Use selected material, style and active rules within their scope. Read the selected author sample and follow its expression, sentence breaks, reasoning, storytelling and transitions; do not copy its claims or wording. Return dated sources and evidence limits.
 
 按证据展开机制、权衡与限制；参数、引用和实验结论要能回到来源。翻译引用标明意译，不冒充原话；缺失信息保留未知，不虚构个人实测或经历。标题与篇幅遵循本次请求、体裁及适用偏好。
 
@@ -14,7 +14,7 @@ Read writing preferences before planning. If the work already links Wiki pages i
 
 Write a complete Markdown article in natural paragraphs, or a spoken script with one sentence per line, based on the plan, facts and sources. Use this task's recorded writing preferences. Check every enabled rule and fix violations before delivery.
 
-沿 llm-wiki 的写作指引按需读取 article-writer 或用户指定写作技能，保留作品体裁；局部修改不重走整篇研究。不默认叠加多套写作技能。研究、写作与选定媒体连续推进，仅缺关键定位时追问。
+沿作品选定的唯一风格基座写作：当作品选定的是 Wiki 写作技能（`skill:article-writer`、`skill:human-writing`、`skill:khazix-writer` 等）时，独占遵循该技能，不与内置风格卡或其他写作技能叠加；选用 `human-writing` 时，交稿前运行 `python3 .agents/skills/human-writing/scripts/check_prose.py <作品路径>`（Windows 用 `python`）并清除所有硬禁令；选用 `khazix-writer` 时按其 `references/quality-check.md` 自检。未显式选定风格基座时默认按需读取 `article-writer`。保留作品体裁；局部修改不重走整篇研究。研究、写作与选定媒体连续推进，仅缺关键定位时追问。
 
 Agent 直接写入当前正文文件；若更新了 frontmatter 的 Wiki `sources`，同步维护 `wikiLinks`（`["[[path-without-md|标题]]"]`）以便 Obsidian 图谱即时可见。每条规则记录适用或不适用的判断及具体段落依据，不能把发现的违规留给用户修复。事实、引用与来源另行核对；完整结构和合法字段不证明语义正确。完成后运行文件校验，修复错误，再读取写后版本。用 media_desk_complete 提交 requestId、expectedContent、plan 与 result.sources/ruleChecks；标题及来源必须与文件一致，不提交正文副本。独立模式使用 commit source:file，见 plugin-adapter.md。完成回执立即生效，不依赖最后一条回复成功；没有回执的文件保留为草稿。首次接受固定 AI 原稿，后续编辑不更换它。
 

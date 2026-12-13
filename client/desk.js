@@ -6,7 +6,7 @@ import { lang, plural, setLanguagePreference, t } from './i18n.js'
 const BASE = 'media-desk/'
 
 let snapshot = {
-  state: null, error: null,
+  state: null, wikiSkills: [], error: null,
   view: 'home', mode: 'scatter', focusId: null, sheetOrigin: null, dockOpen: true, studioDock: false, chatQuote: null, query: '', kindFilter: 'all', related: null,
   live: {}, settings: null, settingsOpen: false, notesRecovery: false, wikiPicker: null, wikiPromote: null, wikiSuggestions: null, toast: null, capture: null, dialog: null,
 }
@@ -56,7 +56,7 @@ export async function loadDesk() {
     const settings = await request('settings')
     setLanguagePreference(settings.language)
     const data = await request('state')
-    setDesk({ settings, state: data.state, error: null })
+    setDesk({ settings, state: data.state, wikiSkills: data.wikiSkills ?? [], error: null })
   } catch (err) {
     setDesk({ error: err.message })
   }
@@ -389,6 +389,21 @@ export async function promoteWorkToWiki(workId, { mode = 'synthesis', note = '' 
 
 export function fetchBlogPublicationEntry(workId) {
   return request('wiki/blog-entry', { id: workId })
+}
+
+export async function draftOutlineFromWiki(workId, format = 'article') {
+  try {
+    const item = snapshot.state?.items.find(row => row.id === workId)
+    const expectedContent = item?.content ? { [workId]: { revision: item.content.revision, sha256: item.content.sha256 } } : {}
+    const data = await request('wiki/outline', { id: workId, format, expectedContent })
+    installNotesState(data)
+    setDesk({ studioDock: true })
+    toast(t('已发送拟纲请求给作品助手，请确认角度与提纲后再成稿'))
+    return data
+  } catch (err) {
+    report(err)
+    return null
+  }
 }
 
 export async function uploadFile(file) {

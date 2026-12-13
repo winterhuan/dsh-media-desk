@@ -32,6 +32,7 @@ export function WikiPickerDialog() {
   const [error, setError] = React.useState(null)
   const [query, setQuery] = React.useState('')
   const [topic, setTopic] = React.useState('all')
+  const [signalFilter, setSignalFilter] = React.useState('all')
   const [selected, setSelected] = React.useState([])
   const [title, setTitle] = React.useState('')
   const [note, setNote] = React.useState('')
@@ -62,6 +63,7 @@ export function WikiPickerDialog() {
     setTab(picker.tab ?? 'pages')
     setQuery(picker.initialQuery ?? '')
     setTopic('all')
+    setSignalFilter('all')
     setSelected(Array.isArray(picker.initialPaths) ? [...picker.initialPaths] : [])
     setTitle(picker.initialTitle ?? '')
     setNote(picker.initialBody ?? '')
@@ -126,7 +128,10 @@ export function WikiPickerDialog() {
 
   const q = normalizeQuery(query)
   const pages = overview?.pages ?? []
-  const filteredPages = pages.filter(page => (topic === 'all' || page.topic === topic) && matchesPage(page, q))
+  const filteredPages = pages.filter(page =>
+    (topic === 'all' || page.topic === topic)
+    && (signalFilter === 'all' || (signalFilter === 'contested' ? page.contested === true : page.confidence === 'high'))
+    && matchesPage(page, q))
   const recent = overview?.recent ?? []
   const filteredRecent = q
     ? recent.filter(entry => `${entry.subject} ${entry.summary} ${entry.refs.join(' ')}`.toLowerCase().includes(q))
@@ -167,11 +172,27 @@ export function WikiPickerDialog() {
         ) : null}
 
         {overview?.available ? (
-          <p className="md-wiki-meta">
-            <span>{t('共 {n} 个知识页', { n: overview.pageCount ?? pages.length })}</span>
-            {overview.rawCount ? <span> · {t('{n} 份原始来源', { n: overview.rawCount })}</span> : null}
-            {overview.updated ? <span> · {t('索引更新于 {date}', { date: overview.updated })}</span> : null}
-          </p>
+          <div className="md-wiki-meta-row">
+            <p className="md-wiki-meta">
+              <span>{t('共 {n} 个知识页', { n: overview.pageCount ?? pages.length })}</span>
+              {overview.rawCount ? <span> · {t('{n} 份原始来源', { n: overview.rawCount })}</span> : null}
+              {overview.updated ? <span> · {t('索引更新于 {date}', { date: overview.updated })}</span> : null}
+            </p>
+            {tab === 'pages' && (overview.contestedCount || overview.highConfidenceCount) ? (
+              <div className="md-wiki-signals">
+                {overview.contestedCount ? (
+                  <button type="button" className={`md-wiki-chip ${signalFilter === 'contested' ? 'is-on' : ''}`} onClick={() => setSignalFilter(v => v === 'contested' ? 'all' : 'contested')}>
+                    {t('有争议 ({n})', { n: overview.contestedCount })}
+                  </button>
+                ) : null}
+                {overview.highConfidenceCount ? (
+                  <button type="button" className={`md-wiki-chip ${signalFilter === 'high' ? 'is-on' : ''}`} onClick={() => setSignalFilter(v => v === 'high' ? 'all' : 'high')}>
+                    {t('高置信 ({n})', { n: overview.highConfidenceCount })}
+                  </button>
+                ) : null}
+              </div>
+            ) : null}
+          </div>
         ) : null}
 
         {error ? <p className="md-wiki-error" role="alert">{error}</p> : null}
@@ -216,6 +237,8 @@ export function WikiPickerDialog() {
                           <strong>{page.title}</strong>
                           <span className="md-wiki-badge">{t(TYPE_LABEL[page.type] ?? page.type)}</span>
                           {page.topic ? <span className="md-wiki-badge is-topic">{page.topic}</span> : null}
+                          {page.contested ? <span className="md-wiki-badge is-contested">{t('争议')}</span> : null}
+                          {page.confidence === 'high' ? <span className="md-wiki-badge is-high">{t('高置信')}</span> : null}
                           {already ? <span className="md-wiki-badge is-linked">{t('已关联')}</span> : null}
                         </span>
                         {page.summary ? <span className="md-wiki-row-summary">{page.summary}</span> : null}

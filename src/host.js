@@ -27,14 +27,14 @@ import { WriteOwner } from './write-owner.js'
 import { pruneNotesHistory } from './notes-history.js'
 import { SkillDesk } from './skill-desk.js'
 import { createVersionCheck } from './version.js'
-import { buildBlogPublicationEntry, buildWikiSource, composeWikiArtifactBody, readWikiOverview, readWikiPagePreview, searchWikiPages } from './wiki.js'
+import { buildBlogPublicationEntry, buildWikiSource, composeWikiArtifactBody, readWikiOverview, readWikiPagePreview, readWikiWritingSkills, searchWikiPages } from './wiki.js'
 
 const ASSETS_DIR = join(dirname(fileURLToPath(import.meta.url)), '..', 'assets')
 const MAX_JSON = 4_000_000
 const MAX_UPLOAD = 250_000_000
 const MIME = { '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.png': 'image/png', '.webp': 'image/webp', '.gif': 'image/gif', '.mp4': 'video/mp4', '.webm': 'video/webm', '.mov': 'video/quicktime' }
 const UPLOAD_EXT = Object.fromEntries(Object.entries(MIME).filter(([ext]) => ext !== '.jpeg').map(([ext, type]) => [type, ext]))
-const SERIAL_ROUTES = new Set(['ops', 'undo', 'settings', 'upload', 'produce', 'produce/regen', 'produce/save', 'skills/export', 'notes/register', 'notes/relink', 'notes/retry', 'notes/resolve', 'notes/version', 'notes/saves', 'notes/migrate', 'notes/migrations', 'notes/language', 'sessions/open', 'sessions/retry', 'sessions', 'state', 'production', 'wiki/work', 'wiki/attach', 'wiki/bundle', 'wiki/promote'])
+const SERIAL_ROUTES = new Set(['ops', 'undo', 'settings', 'upload', 'produce', 'produce/regen', 'produce/save', 'skills/export', 'notes/register', 'notes/relink', 'notes/retry', 'notes/resolve', 'notes/version', 'notes/saves', 'notes/migrate', 'notes/migrations', 'notes/language', 'sessions/open', 'sessions/retry', 'sessions', 'state', 'production', 'wiki/work', 'wiki/attach', 'wiki/bundle', 'wiki/promote', 'wiki/outline'])
 const editsPreferenceText = ops => (Array.isArray(ops) ? ops : []).some(op => op?.op === 'update_style'
   || op?.op === 'update_skill' && ['name', 'rule', 'source', 'evidence'].some(key => op[key] !== undefined))
 
@@ -279,6 +279,32 @@ async function promoteWorkToWiki(ctx, store, desk, body) {
   return { ...result, id, mode }
 }
 
+async function outlineWorkFromWiki(ctx, store, desk, body) {
+  const id = typeof body.id === 'string' ? body.id.trim() : ''
+  const format = body.format === 'script' ? 'script' : 'article'
+  if (!id) throw Object.assign(new Error(tr('请选择作品')), { status: 400 })
+  const state = await store.read()
+  const item = state.items.find(row => row.id === id)
+  if (!item) throw Object.assign(new Error(tr('作品不存在：{id}', { id })), { status: 404 })
+  const linked = (item.noteMetadata?.sources ?? []).map(row => row?.reference).filter(ref => typeof ref === 'string' && ref.trim())
+  const effectiveStyleId = item.styleId === undefined ? state.activeStyleId : item.styleId
+  const skillLabel = typeof effectiveStyleId === 'string' && effectiveStyleId.startsWith('skill:')
+    ? effectiveStyleId.slice('skill:'.length)
+    : null
+  const message = [
+    'Use the content-research-writer skill (if available in the bound Wiki) and llm-wiki to research and prepare a structured angle + outline proposal before drafting.',
+    linked.length
+      ? `Start from the work's linked Wiki sources (${linked.slice(0, 8).join(', ')}) and their underlying raw sources, then run .agents/skills/llm-wiki/scripts/wiki-lint.py query if needed to surface mechanisms, counterexamples, boundaries and contested points.`
+      : 'Use .agents/skills/llm-wiki/scripts/wiki-lint.py query and index.md / _meta/topic-map.md in the bound Wiki to surface mechanisms, counterexamples, boundaries and contested points.',
+    `Target format: ${format === 'script' ? 'spoken script (one sentence per line)' : 'prose article (Markdown paragraphs)'}.`
+      + (skillLabel ? ` Planned writing skill for drafting: ${skillLabel}.` : ''),
+    'If the angle is not yet locked, present 2–3 high-signal candidate angles (each noting its evidence basis and what first-hand experience or judgment from the user would strengthen it), plus a concrete section-by-section outline where every section states: core claim, supporting evidence, and counterexample/boundary.',
+    'Do NOT edit the work manuscript file or start image generation in this turn. Wait for the user to confirm the angle/outline before drafting.',
+  ].join('\n')
+  const result = await chatTurn(ctx, store, desk, { focusId: id, message, expectedContent: body.expectedContent ?? {} })
+  return { ...result, id, format }
+}
+
 async function handleUpload(req, store, res) {
   const type = (req.headers['content-type'] || '').split(';')[0].trim().toLowerCase()
   const ext = UPLOAD_EXT[type]
@@ -321,7 +347,8 @@ async function route(ctx, store, desk, req, res) {
       let state = await store.read()
       // 示例数据跟着界面语言走；用户自己的内容不动
       if (samplesNeedLocale(state, currentLang())) state = await store.localizeNotes(currentLang(), await desk.nativeSessions.list())
-      return json(res, 200, { state, model: engineLabel(ctx), modelOk: null, modelError: null, canUndo: store.canUndo, undoId: store.undoId })
+      const wikiSkills = await readWikiWritingSkills(store.notes.wikiRoot)
+      return json(res, 200, { state, wikiSkills, model: engineLabel(ctx), modelOk: null, modelError: null, canUndo: store.canUndo, undoId: store.undoId })
     }
     if (path === 'production') {
       const id = url.searchParams.get('id') ?? ''
@@ -488,6 +515,7 @@ async function route(ctx, store, desk, req, res) {
     case 'wiki/attach': return jsonState(res, store, await attachWikiSources(store, body))
     case 'wiki/bundle': return jsonState(res, store, await bundleWorkForWiki(store, body))
     case 'wiki/promote': return jsonState(res, store, await promoteWorkToWiki(ctx, store, desk, body))
+    case 'wiki/outline': return jsonState(res, store, await outlineWorkFromWiki(ctx, store, desk, body))
     case 'wiki/blog-entry': {
       const state = await store.read()
       const item = state.items.find(row => row.id === body.id)

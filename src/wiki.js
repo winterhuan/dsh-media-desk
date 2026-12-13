@@ -6,8 +6,11 @@ import { parseDocument } from 'yaml'
 
 const KNOWLEDGE_DIRS = new Set(['entities', 'concepts', 'comparisons', 'queries'])
 const ALLOWED_PREFIXES = ['entities/', 'concepts/', 'comparisons/', 'queries/', 'raw/']
+const NON_WRITING_SKILLS = new Set(['llm-wiki', 'content-research-writer'])
+const WRITING_SKILL_ORDER = ['article-writer', 'human-writing', 'khazix-writer']
 const MAX_SOURCE_BYTES = 4 * 1024 * 1024
 const LOG_TAIL_BYTES = 128 * 1024
+const HEAD_PROBE_BYTES = 8192
 const BUNDLE_START = '<!-- media-desk:wiki-bundle:start -->'
 const BUNDLE_END = '<!-- media-desk:wiki-bundle:end -->'
 const SECTION_TYPE = {
@@ -77,12 +80,64 @@ function extractWikilinks(text) {
   return links
 }
 
+function parseTopicMapMarkdown(text) {
+  const topics = []
+  const topicByPath = new Map()
+  let domain = ''
+  let current = null
+
+  const flush = () => {
+    if (current && current.pages.length) {
+      topics.push({
+        name: current.name,
+        domain: current.domain,
+        count: current.declaredCount || current.pages.length,
+        pages: current.pages,
+      })
+    }
+    current = null
+  }
+
+  for (const rawLine of text.split(/\r?\n/)) {
+    const line = rawLine.trim()
+    const h2 = /^##\s+(.+)$/.exec(line)
+    if (h2) {
+      flush()
+      const clean = h2[1].replace(/[（(]\s*\d+\s*页\s*[)）]\s*$/, '').trim()
+      domain = clean
+      current = { name: clean, domain: clean, declaredCount: 0, pages: [], fromH2: true }
+      continue
+    }
+    const h3 = /^###\s+(.+)$/.exec(line)
+    if (h3) {
+      if (current && !current.fromH2) flush()
+      else if (current && current.pages.length) flush()
+      const rawTitle = h3[1].trim()
+      const countMatch = /[（(]\s*(\d+)\s*页\s*[)）]\s*$/.exec(rawTitle)
+      const name = rawTitle.replace(/[（(]\s*\d+\s*页\s*[)）]\s*$/, '').trim()
+      current = { name, domain: domain || name, declaredCount: countMatch ? Number.parseInt(countMatch[1], 10) : 0, pages: [], fromH2: false }
+      continue
+    }
+    if (current && /^[-*]\s+\[\[/.test(line)) {
+      const links = extractWikilinks(line)
+      if (!links.length) continue
+      const link = links[0]
+      if (!current.pages.some(p => p.path === link.path)) current.pages.push(link)
+      if (!topicByPath.has(link.path)) topicByPath.set(link.path, current.name)
+    }
+  }
+  flush()
+  return { topics, topicByPath }
+}
+
 function parseIndexMarkdown(text) {
   const updatedMatch = /最后更新[：:]\s*([0-9]{4}-[0-9]{2}-[0-9]{2})/.exec(text)
     ?? /Last updated[：:]\s*([0-9]{4}-[0-9]{2}-[0-9]{2})/i.exec(text)
-  const pageCountMatch = /页面总数[：:]\s*(\d+)/.exec(text)
-    ?? /Total pages[：:]\s*(\d+)/i.exec(text)
-  const rawCountMatch = /(\d+)\s*份\s*Raw/i.exec(text)
+  const pageCountMatch = /页面总数[：:]\s*([\d,]+)/.exec(text)
+    ?? /Total pages[：:]\s*([\d,]+)/i.exec(text)
+  const rawCountMatch = /`raw\/`[^。\n]*?([\d,]+)\s*份/.exec(text)
+    ?? /([\d,]+)\s*份\s*Raw/i.exec(text)
+  const parseNum = raw => (raw ? Number.parseInt(String(raw).replaceAll(',', ''), 10) : null)
 
   const topics = []
   const topicByPath = new Map()
@@ -102,12 +157,17 @@ function parseIndexMarkdown(text) {
     }
     if (inTopicTable && line.startsWith('|')) {
       const cells = line.split(/(?<!\\)\|/).slice(1, -1).map(c => c.trim())
-      if (cells.length >= 2 && !/^[-:\s]+$/.test(cells[0]) && !/^(主题|Topic)$/i.test(cells[0])) {
-        const topicName = cells[0]
-        const links = extractWikilinks(cells[1])
-        const count = Number.parseInt(cells[2] || '', 10) || links.length
+      if (cells.length >= 2 && !/^[-:\s]+$/.test(cells[0]) && !/^(领域|主题|Domain|Topic)$/i.test(cells[0])) {
+        // 兼容 3 列（主题 | 阅读路径 | 页数）和 4 列（领域 | 主题 | 核心入口 | 页数）
+        const isFourCol = cells.length >= 4
+        const domain = isFourCol ? cells[0] : ''
+        const topicName = isFourCol ? cells[1] : cells[0]
+        const linksCell = isFourCol ? cells[2] : cells[1]
+        const countCell = isFourCol ? cells[3] : cells[2]
+        const links = extractWikilinks(linksCell)
+        const count = parseNum(countCell) || links.length
         if (topicName && links.length) {
-          topics.push({ name: topicName, count, pages: links })
+          topics.push({ name: topicName, ...(domain ? { domain } : {}), count, pages: links })
           for (const link of links) {
             if (!topicByPath.has(link.path)) topicByPath.set(link.path, topicName)
           }
@@ -152,11 +212,44 @@ function parseIndexMarkdown(text) {
 
   return {
     updated: updatedMatch?.[1] ?? null,
-    pageCount: pageCountMatch ? Number.parseInt(pageCountMatch[1], 10) : pages.length,
-    rawCount: rawCountMatch ? Number.parseInt(rawCountMatch[1], 10) : null,
+    pageCount: parseNum(pageCountMatch?.[1]) ?? pages.length,
+    rawCount: parseNum(rawCountMatch?.[1]),
     topics,
     pages,
   }
+}
+
+async function readHeadUtf8(filePath, maxBytes = HEAD_PROBE_BYTES) {
+  let handle
+  try {
+    handle = await open(filePath, 'r')
+    const buffer = Buffer.alloc(maxBytes)
+    const { bytesRead } = await handle.read(buffer, 0, maxBytes, 0)
+    return buffer.subarray(0, bytesRead).toString('utf8')
+  } catch {
+    return ''
+  } finally {
+    await handle?.close()
+  }
+}
+
+async function enrichPagesSignals(root, pages) {
+  let contestedCount = 0
+  let highConfidenceCount = 0
+  await Promise.all(pages.map(async page => {
+    const head = await readHeadUtf8(join(root, page.path))
+    if (!head) return
+    const { metadata } = decodeFrontmatter(head)
+    const confidence = typeof metadata.confidence === 'string' ? metadata.confidence.trim().toLowerCase() : ''
+    const contested = metadata.contested === true
+    if (confidence) page.confidence = confidence
+    if (contested) {
+      page.contested = true
+      contestedCount += 1
+    }
+    if (confidence === 'high') highConfidenceCount += 1
+  }))
+  return { contestedCount, highConfidenceCount }
 }
 
 async function scanKnowledgeFallback(root) {
@@ -297,7 +390,7 @@ export async function readWikiOverview(wikiRoot, { recentLimit = 12 } = {}) {
     root = await realpath(wikiRoot)
   } catch (error) {
     if (error.code === 'ENOENT') {
-      return { wikiRoot, available: false, updated: null, pageCount: 0, rawCount: null, topics: [], pages: [], recent: [] }
+      return { wikiRoot, available: false, updated: null, pageCount: 0, rawCount: null, contestedCount: 0, highConfidenceCount: 0, topics: [], pages: [], recent: [] }
     }
     throw error
   }
@@ -310,8 +403,79 @@ export async function readWikiOverview(wikiRoot, { recentLimit = 12 } = {}) {
     if (error.code === 'ENOENT') parsed = await scanKnowledgeFallback(root)
     else throw error
   }
+  // 优先使用 _meta/topic-map.md 的完整领域/子专题映射覆盖粗粒度表格
+  try {
+    const topicMapText = await readFile(join(root, '_meta', 'topic-map.md'), 'utf8')
+    const mapped = parseTopicMapMarkdown(topicMapText)
+    if (mapped.topics.length) {
+      parsed.topics = mapped.topics
+      for (const page of parsed.pages) {
+        const mappedTopic = mapped.topicByPath.get(page.path)
+        if (mappedTopic) page.topic = mappedTopic
+      }
+    }
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error
+  }
+  const signals = await enrichPagesSignals(root, parsed.pages)
   const recent = await parseRecentLog(root, Math.max(1, Math.min(30, recentLimit)))
-  return { wikiRoot: root, available: true, ...parsed, recent }
+  return { wikiRoot: root, available: true, ...parsed, ...signals, recent }
+}
+
+/**
+ * Dynamically discover writing skills under `<wikiRoot>/.agents/skills/` so Media Desk
+ * can offer them inside the unified style control without hardcoding skill definitions.
+ * @param {string} wikiRoot
+ * @returns {Promise<Array<{id: string, skillName: string, name: string, description: string, skillPath: string, checkerScript: string|null, checklistPath: string|null}>>}
+ */
+export async function readWikiWritingSkills(wikiRoot) {
+  if (typeof wikiRoot !== 'string' || !wikiRoot.trim()) return []
+  let root
+  try { root = await realpath(wikiRoot) } catch { return [] }
+  const skillsDir = join(root, '.agents', 'skills')
+  let entries = []
+  try { entries = await readdir(skillsDir, { withFileTypes: true }) } catch { return [] }
+
+  const skills = []
+  for (const entry of entries) {
+    if (!entry.isDirectory() && !entry.isSymbolicLink()) continue
+    const slug = entry.name.trim()
+    if (!slug || !/^[a-z0-9][a-z0-9-]*$/.test(slug) || NON_WRITING_SKILLS.has(slug)) continue
+    const skillRel = `.agents/skills/${slug}/SKILL.md`
+    let text
+    try { text = await readFile(join(root, skillRel), 'utf8') } catch { continue }
+    const { metadata, body } = decodeFrontmatter(text)
+    const skillName = typeof metadata.name === 'string' && metadata.name.trim() ? metadata.name.trim() : slug
+    const description = typeof metadata.description === 'string' ? metadata.description.trim() : ''
+    const title = headingTitle(body, skillName)
+    let checkerScript = null
+    let checklistPath = null
+    try {
+      const checkRel = `.agents/skills/${slug}/scripts/check_prose.py`
+      if ((await stat(join(root, checkRel))).isFile()) checkerScript = checkRel
+    } catch {}
+    try {
+      const listRel = `.agents/skills/${slug}/references/quality-check.md`
+      if ((await stat(join(root, listRel))).isFile()) checklistPath = listRel
+    } catch {}
+    skills.push({
+      id: `skill:${skillName}`,
+      skillName,
+      name: skillName,
+      title,
+      description,
+      skillPath: skillRel,
+      checkerScript,
+      checklistPath,
+    })
+  }
+  skills.sort((a, b) => {
+    const ia = WRITING_SKILL_ORDER.indexOf(a.skillName)
+    const ib = WRITING_SKILL_ORDER.indexOf(b.skillName)
+    if (ia >= 0 || ib >= 0) return (ia < 0 ? 999 : ia) - (ib < 0 ? 999 : ib)
+    return a.skillName.localeCompare(b.skillName)
+  })
+  return skills
 }
 
 function queryTokens(query) {

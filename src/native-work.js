@@ -9,6 +9,7 @@ import { applyRevision } from './produce.js'
 import { tr } from './i18n.js'
 import { DeskReader } from './desk-reader.js'
 import { validateRuleProposal } from './rule-files.js'
+import { readWikiWritingSkills } from './wiki.js'
 
 const hash = value => createHash('sha256').update(JSON.stringify(value)).digest('hex')
 const failure = (code, message, status = 409) => Object.assign(new Error(message), { code, status })
@@ -272,14 +273,20 @@ export class NativeWork {
         const load = async reference => {
           if (!reference) return null
           if (reference.presetId) return state.styles.find(row => row.id === reference.presetId)
+          if (reference.wikiSkillId) return { id: reference.wikiSkillId, kind: 'wiki-skill', skillName: reference.skillName, skillPath: reference.skillPath, checkerScript: reference.checkerScript ?? null, checklistPath: reference.checklistPath ?? null }
           const bytes = await this.store.notes.readBytes(reference)
           if (createHash('sha256').update(bytes).digest('hex') !== reference.sha256) throw failure('native/preference-conflict', 'Frozen writing preference changed')
           return { id: reference.id, ...this.store.notes.parseManaged(bytes, reference, reference.id, reference.kind).value }
         }
         return page({ voice: await load(refs.voice), style: await load(refs.style), rules: await Promise.all(refs.rules.map(load)), stage: this.currentStage(state, association) })
       }
+      const effectiveStyleId = work.styleId === undefined ? state.activeStyleId : work.styleId
+      const wikiSkill = typeof effectiveStyleId === 'string' && effectiveStyleId.startsWith('skill:')
+        ? (await readWikiWritingSkills(work.content?.wikiRoot ?? this.store.notes.wikiRoot)).find(row => row.id === effectiveStyleId) ?? null
+        : null
       return page({ voice: state.voice, activeStyleId: state.activeStyleId,
-      styles: state.styles.filter(row => row.id === (work.styleId === undefined ? state.activeStyleId : work.styleId)), rules: state.skills.filter(row => !row.sample && ['active', 'exported'].includes(row.status)),
+      ...(wikiSkill ? { writingSkill: wikiSkill } : {}),
+      styles: wikiSkill ? [] : state.styles.filter(row => row.id === effectiveStyleId), rules: state.skills.filter(row => !row.sample && ['active', 'exported'].includes(row.status)),
       stage: this.currentStage(state, association) })
     }
     if (kind === 'materials') return page({ materials: state.items.filter(row => row.materialContent).map(row => ({ id: row.id, title: row.sourceMaterial?.title ?? row.title, source: row.sourceMaterial?.source ?? row.source, materialContent: row.materialContent })), stage: this.currentStage(state, association) })
@@ -497,9 +504,15 @@ export class NativeWork {
         request.data.withImages = data.withImages ?? work.production?.withImages ?? settings.generateImages !== false
         request.instructions += request.data.format === 'article'
           ? ' Plan an article written in natural paragraphs.' : ' Plan a spoken script with one sentence per line.'
-        const selectedStyle = state.styles?.find(row => row.id === (work.styleId === undefined ? state.activeStyleId : work.styleId))
+        const selectedStyleId = work.styleId === undefined ? state.activeStyleId : work.styleId
+        const selectedStyle = state.styles?.find(row => row.id === selectedStyleId)
+        const selectedWikiSkill = typeof selectedStyleId === 'string' && selectedStyleId.startsWith('skill:')
+          ? (await readWikiWritingSkills(work.content?.wikiRoot ?? this.store.notes.wikiRoot)).find(row => row.id === selectedStyleId) ?? null
+          : null
         request.data.preferenceVersions = { voice: state.voice?.content?.snapshot ?? state.voice?.content,
-          style: selectedStyle?.content?.snapshot ?? selectedStyle?.content ?? (selectedStyle?.preset ? { presetId: selectedStyle.id } : null),
+          style: selectedWikiSkill
+            ? { wikiSkillId: selectedWikiSkill.id, skillName: selectedWikiSkill.skillName, skillPath: selectedWikiSkill.skillPath, checkerScript: selectedWikiSkill.checkerScript, checklistPath: selectedWikiSkill.checklistPath }
+            : (selectedStyle?.content?.snapshot ?? selectedStyle?.content ?? (selectedStyle?.preset ? { presetId: selectedStyle.id } : null)),
           rules: state.skills.filter(row => !row.sample && ['active', 'exported'].includes(row.status)).map(row => row.content?.snapshot ?? row.content) }
       }
       request.inputTextHash = hash([{ type: 'text', text: stageText(request) }])

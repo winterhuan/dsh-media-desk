@@ -256,6 +256,10 @@ const handlers = {
       state.activeStyleId = null
       return { text: tr('不再使用特定风格') }
     }
+    if (typeof op.id === 'string' && /^skill:[a-z0-9][a-z0-9-]*$/.test(op.id)) {
+      state.activeStyleId = op.id
+      return { text: tr('之后按「{name}」的风格写', { name: op.id.slice('skill:'.length) }) }
+    }
     const style = findById(state.styles ?? [], op.id)
     state.activeStyleId = style.id
     return { text: tr('之后按「{name}」的风格写', { name: style.name }) }
@@ -312,7 +316,7 @@ const handlers = {
     state.accounts = state.accounts.filter(row => !row.sample)
     state.skills = state.skills.filter(row => !row.sample)
     state.styles = (state.styles ?? []).filter(row => !row.sample)
-    if (!state.styles.some(row => row.id === state.activeStyleId)) state.activeStyleId = null
+    if (state.activeStyleId && !String(state.activeStyleId).startsWith('skill:') && !state.styles.some(row => row.id === state.activeStyleId)) state.activeStyleId = null
     // 自己的数据可能挂在示例内容下面：父条目没了就断开，指标没了对应内容就删掉
     const ids = new Set(state.items.map(row => row.id))
     for (const row of state.items) if (row.parentId && !ids.has(row.parentId)) row.parentId = null

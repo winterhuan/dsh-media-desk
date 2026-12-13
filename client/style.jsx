@@ -103,11 +103,13 @@ function StyleCard({ style, active }) {
 export function StyleView() {
   useLang()
   const styles = useDesk(s => s.state.styles ?? [])
+  const wikiSkills = useDesk(s => s.wikiSkills ?? [])
   const activeId = useDesk(s => s.state.activeStyleId)
   const skills = useDesk(s => s.state.skills)
   const ruleFileIssues = useDesk(s => s.state.ruleFileIssues) ?? []
   const [adding, setAdding] = React.useState(null)
   const [category, setCategory] = React.useState('全部')
+  const activeWikiSkill = wikiSkills.find(row => row.id === activeId)
   const active = styles.find(row => row.id === activeId)
   const mine = styles.filter(row => !row.preset)
   const presets = styles.filter(row => row.preset)
@@ -135,7 +137,9 @@ export function StyleView() {
         <section className="md-tile md-i-hero md-style-hero">
           <div className="md-hero-copy">
             <h1 className="md-i-line">
-              {active ? <>{t('现在按')} <span className="md-inline-emoji" aria-hidden="true">{styleIcon(active)}</span> <b>{active.name}</b> {t('的风格写。')}</> : <>{t('选一种预设直接开写，')}<br />{t('或者选定自己的样文，提炼你的风格。')}</>}
+              {activeWikiSkill
+                ? <>{t('现在按')} <span className="md-inline-emoji" aria-hidden="true">📚</span> <b>{activeWikiSkill.name}</b> {t('的风格写。')}</>
+                : active ? <>{t('现在按')} <span className="md-inline-emoji" aria-hidden="true">{styleIcon(active)}</span> <b>{active.name}</b> {t('的风格写。')}</> : <>{t('选一种预设直接开写，')}<br />{t('或者选定自己的样文，提炼你的风格。')}</>}
             </h1>
             <div className="md-hero-actions">
               <button type="button" className="md-pill" onClick={() => setAdding('text')}><Icon name="pen" size={14} />{t('贴内容')}</button>
@@ -143,6 +147,38 @@ export function StyleView() {
             </div>
           </div>
         </section>
+
+        {wikiSkills.length ? (
+          <section className="md-style-section" aria-label={t('Wiki 写作技能')}>
+            <h2><span aria-hidden="true">📚</span>{t('Wiki 写作技能')}</h2>
+            <p className="md-muted md-wiki-skill-hint">{t('直接复用绑定 Wiki 的写作技能作为唯一文风基座，不与内置预设叠加冲突；个人规则会叠加在其之上。')}</p>
+            <div className="md-wiki-skill-grid">
+              {wikiSkills.map(skill => {
+                const isOn = activeId === skill.id
+                return (
+                  <article key={skill.id} className={`md-tile md-wiki-skill-card ${isOn ? 'is-on' : ''}`}>
+                    <div className="md-wiki-skill-head">
+                      <strong>{skill.name}</strong>
+                      {skill.checkerScript ? <span className="md-wiki-badge is-linked">{t('含检查器')}</span> : null}
+                      {skill.checklistPath ? <span className="md-wiki-badge is-topic">{t('含自检表')}</span> : null}
+                    </div>
+                    <p className="md-wiki-skill-desc">{skill.description || skill.title}</p>
+                    <div className="md-wiki-skill-foot">
+                      <span className="md-wiki-row-path">{skill.skillPath}</span>
+                      <button
+                        type="button"
+                        className={`md-pill is-small ${isOn ? '' : 'is-primary'}`}
+                        onClick={() => dispatchOps([{ op: 'set_style', id: isOn ? null : skill.id }], { label: isOn ? t('取消默认风格') : t('设为默认风格'), silent: true })}
+                      >
+                        {isOn ? t('当前默认') : t('设为默认')}
+                      </button>
+                    </div>
+                  </article>
+                )
+              })}
+            </div>
+          </section>
+        ) : null}
 
         {mine.length ? (
           <section className="md-style-section" aria-label={t('我的风格')}>
