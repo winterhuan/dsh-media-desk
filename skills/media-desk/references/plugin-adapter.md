@@ -37,9 +37,23 @@ node /absolute/media-desk-package/scripts/media-desk.mjs commit --mode plugin --
 | voice-export | {home:"导出技能的配置根目录"} |
 | api | **仅 plugin 模式**：{path:"sessions"或其他现有 Host 路由,body?}，body 缺省 GET，否则 POST |
 
-ops 支持现有 add/update/delete_item、save_draft、update_production、schedule_item、set_status、add/update/delete_person、add/update/delete_angle、add/update/delete_style、set_style、add/update/delete_skill、add_metric、add/update/delete_account 与 clear_samples。不要用原生专属 revise_production 操作；使用 revise。
+ops 支持现有 add/update/delete_item、save_draft、update_production、schedule_item、set_status、add/update/delete_person、add/update/delete_angle、add/update/delete_style、set_style、add/update/delete_skill、add_metric、update_metric、delete_metric、add/update/delete_account 与 clear_samples。不要用原生专属 revise_production 操作；使用 revise。
 
-现有 Host 路由还提供 sessions/open、sessions/retry、chat/clear、produce（原生生产）、produce/cancel、produce/regen、produce/save、produce/reveal、native/retry、media/retry、notes/register、notes/relink、notes/language、notes/version、notes/resolve、notes/retry、notes/migrate、notes/migrations、notes/saves、media/saves、settings/test、style/extract、skills/learn、skills/export。api 的 JSON 字段以当前包 GUIDE/源码和读取结果为准，实际发出文字或生图任务前沿用户本次授权。
+现有 Host 路由还提供 sessions/open、sessions/retry、chat/clear、produce（原生生产）、produce/cancel、produce/regen、produce/save、produce/reveal、native/retry、media/retry、notes/register、notes/relink、notes/language、notes/version、notes/resolve、notes/retry、notes/migrate、notes/migrations、notes/saves、media/saves、settings/test、style/extract、skills/export。Wiki 选题可用 GET wiki/overview、wiki/search 和 POST wiki/preview、wiki/work、wiki/attach、wiki/bundle、wiki/promote、wiki/outline、wiki/blog-entry。发起文字或生图任务前先核对用户本次授权。
+
+### 反馈与复盘
+
+工作台助手用 `media_desk_read({kind:"work"})` 列出作品，用 `media_desk_read({kind:"metrics"})` 核对已有记录。通过 `media_desk_edit` 的 `operations` 传入序列化操作数组。新增反馈用 `add_metric`，必填 `platform`，其他字段见 [复盘参考](review.md)。更正或删除用 `update_metric` 或 `delete_metric`，传反馈记录的 `id`。作品身份是 `itemId`。
+
+| Host 路由 | 请求与结果 |
+|---|---|
+| `GET wiki/review-hub` | 读取专题覆盖、未使用的争议页和最多 200 份复盘摘要，截取时返回 `reviewsTruncated` |
+| `POST wiki/review-file` | 传 `{path}` 预览 `notes/reviews/` 下的 Markdown，返回 `updatedAt`、`text` 与 `truncated` |
+| `POST wiki/review-action` | 传 `{path,updatedAt,action}`。`wiki` 请求只读核对并等待确认，`ideas` 请求创建关联来源的灵感卡 |
+| `POST wiki/ingest-feedback` | 传 `{text,workId?}`，请工作台助手核对并记录反馈，单次最多 20000 字 |
+| `POST skills/learn` | 单篇传 `{workId,expectedContent,feedback?}`，使用当前作品版本和可选修改总结。阶段复盘传 `{scope:"periodic"}` |
+
+助手请求返回后，在会话中核对实际保存的报告、反馈或灵感卡。
 
 ## Notes 格式与互通
 

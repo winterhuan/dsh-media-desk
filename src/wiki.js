@@ -1,8 +1,11 @@
 // 只读读取绑定 Wiki 的索引、主题阅读路径、近期日志与知识页元数据。
 // 不写入或修改任何 Wiki 知识文件，仅作为 Media Desk 选题与来源关联的只读投影。
-import { open, readdir, readFile, realpath, stat } from 'node:fs/promises'
+import { constants } from 'node:fs'
+import { lstat, open, readdir, readFile, realpath, stat } from 'node:fs/promises'
 import { basename, join, relative, resolve } from 'node:path'
 import { parseDocument } from 'yaml'
+import { tr } from './i18n.js'
+import { BUNDLE_END, BUNDLE_START, stripManagedBundle } from './review.js'
 
 const KNOWLEDGE_DIRS = new Set(['entities', 'concepts', 'comparisons', 'queries'])
 const ALLOWED_PREFIXES = ['entities/', 'concepts/', 'comparisons/', 'queries/', 'raw/']
@@ -11,8 +14,7 @@ const WRITING_SKILL_ORDER = ['article-writer', 'human-writing', 'khazix-writer']
 const MAX_SOURCE_BYTES = 4 * 1024 * 1024
 const LOG_TAIL_BYTES = 128 * 1024
 const HEAD_PROBE_BYTES = 8192
-const BUNDLE_START = '<!-- media-desk:wiki-bundle:start -->'
-const BUNDLE_END = '<!-- media-desk:wiki-bundle:end -->'
+const MAX_REVIEW_FILES = 200
 const SECTION_TYPE = {
   实体: 'entity',
   概念: 'concept',
@@ -713,10 +715,6 @@ function slugifyTitle(title, fallbackId) {
   return `post-${suffix}`
 }
 
-function stripManagedBundle(body) {
-  return String(body || '').replace(new RegExp(`(?:\\r?\\n---\\r?\\n)?\\s*${BUNDLE_START}[\\s\\S]*?${BUNDLE_END}`, 'g'), '')
-}
-
 function summarizeBody(body) {
   const stripped = stripManagedBundle(body)
     .replace(/^#+\s+.*$/gm, '')
@@ -759,4 +757,199 @@ export function buildBlogPublicationEntry(work, mediaReferences = {}) {
   if (!['ready', 'published'].includes(work.status)) warnings.push(`当前作品状态为「${work.status}」，建议审阅定稿后再加入博客选稿清单`)
   if (!/^[a-z0-9-]+$/.test(entry.slug) || entry.slug.startsWith('post-')) warnings.push('已生成临时英文 slug，建议替换为更具可读性的稳定英文 slug')
   return { entry, json: JSON.stringify(entry, null, 2), warnings }
+}
+
+function summarizeMarkdownExcerpt(body, maxLen = 160) {
+  const plain = stripManagedBundle(body)
+    .replace(/!\[[^\]]*\]\([^)]*\)/g, '')
+    .replace(/\[\[([^|\]]+)\|([^\]]+)\]\]/g, '$2')
+    .replace(/\[\[([^\]]+)\]\]/g, '$1')
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+    .replace(/^#{1,6}\s+.*$/gm, '')
+    .replace(/[`>*_~]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+  if (plain.length <= maxLen) return plain
+  return `${plain.slice(0, maxLen).trimEnd()}…`
+}
+
+function reviewPath(value) {
+  return typeof value === 'string' ? value.trim().replaceAll('\\', '/').replace(/^\.\//, '') : ''
+}
+
+async function reviewDirectory(wikiRoot) {
+  const directory = join(await realpath(wikiRoot), 'notes', 'reviews')
+  if (await realpath(directory) !== directory) throw Object.assign(new Error(tr('复盘目录必须位于绑定的 Wiki 内')), { status: 400 })
+  return directory
+}
+
+/**
+ * @param {string} wikiRoot - Bound Wiki directory.
+ * @returns {Promise<string|null>} Directory and report file stamp for detecting additions, removals and in-place rewrites.
+ */
+export async function reviewDirectoryStamp(wikiRoot) {
+  try {
+    const directory = await reviewDirectory(wikiRoot)
+    const dirInfo = await stat(directory)
+    const entries = (await readdir(directory, { withFileTypes: true })).filter(entry => entry.isFile() && entry.name.endsWith('.md'))
+    if (entries.length > MAX_REVIEW_FILES) entries.sort((a, b) => b.name.localeCompare(a.name))
+    let maxMtime = 0
+    let totalSize = 0
+    const stats = await Promise.all(entries.slice(0, MAX_REVIEW_FILES).map(entry => lstat(join(directory, entry.name)).catch(() => null)))
+    for (const info of stats) {
+      if (!info || !info.isFile()) continue
+      if (info.mtimeMs > maxMtime) maxMtime = info.mtimeMs
+      totalSize += info.size
+    }
+    return `${dirInfo.mtimeMs}:${entries.length}:${maxMtime}:${totalSize}`
+  } catch (error) {
+    // Only the archive request should surface an unreadable directory. Other workbench views remain available.
+    if (error.code || error.status) return null
+    throw error
+  }
+}
+
+async function readReview(directory, name, headOnly = false) {
+  const path = join(directory, name)
+  const entry = await lstat(path)
+  const invalid = () => Object.assign(new Error(tr('复盘文件不可用或体积过大')), { status: 400 })
+  if (!entry.isFile() || entry.size > MAX_SOURCE_BYTES) throw invalid()
+  const handle = await open(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0))
+  try {
+    const info = await handle.stat()
+    if (!info.isFile() || info.ino !== entry.ino || info.dev !== entry.dev || info.size > MAX_SOURCE_BYTES) throw invalid()
+    const size = headOnly ? Math.min(info.size, HEAD_PROBE_BYTES) : info.size
+    const buffer = Buffer.alloc(size)
+    let offset = 0
+    while (offset < size) {
+      const { bytesRead } = await handle.read(buffer, offset, size - offset, offset)
+      if (!bytesRead) throw invalid()
+      offset += bytesRead
+    }
+    const text = buffer.toString('utf8')
+    const { metadata, body } = decodeFrontmatter(text)
+    const title = typeof metadata.title === 'string' && metadata.title.trim() || headingTitle(body, basename(name, '.md'))
+    return { title, body, text, updatedAt: info.mtime.toISOString() }
+  } finally {
+    await handle.close()
+  }
+}
+
+/**
+ * @param {string} wikiRoot - Bound Wiki directory.
+ * @param {string} relativePath - Markdown report directly under notes/reviews/.
+ * @param {number} [maxChars=24000] - Preview character limit.
+ * @returns {Promise<object>} Canonical relative path, title, preview and truncation flag. Missing reports return HTTP 404.
+ */
+export async function readWikiReviewFile(wikiRoot, relativePath, maxChars = 24000) {
+  const path = reviewPath(relativePath)
+  const match = /^notes\/reviews\/([^/\0]+\.md)$/.exec(path)
+  if (!match) throw Object.assign(new Error(tr('请选择 notes/reviews/ 下的复盘文档')), { status: 400 })
+  try {
+    const { title, text, updatedAt } = await readReview(await reviewDirectory(wikiRoot), match[1])
+    return { path, title, updatedAt, text: text.slice(0, maxChars), truncated: text.length > maxChars }
+  } catch (error) {
+    if (error.code === 'ENOENT' || error.code === 'ENOTDIR') throw Object.assign(new Error(tr('复盘文件不存在，请刷新档案')), { status: 404 })
+    throw error
+  }
+}
+
+/**
+ * @param {string} wikiRoot - Bound Wiki directory.
+ * @param {object[]} items - Registered works and their Wiki sources.
+ * @returns {Promise<object>} Bounded archive excerpts and topic coverage, independent of publishing metrics.
+ */
+export async function readWikiReviewsAndCoverage(wikiRoot, items = []) {
+  const root = resolve(wikiRoot)
+  const realWorks = items.filter(item => item && !item.sample && !item.parentId)
+  const reviewByPath = new Map(realWorks.filter(work => work.reviewPath).map(work => [reviewPath(work.reviewPath), work]))
+  const reviews = []
+  let directory, entries = []
+  try {
+    directory = await reviewDirectory(root)
+    entries = (await readdir(directory, { withFileTypes: true })).filter(entry => entry.isFile() && entry.name.endsWith('.md'))
+  } catch (error) {
+    if (!['ENOENT', 'ENOTDIR'].includes(error.code)) throw error
+  }
+  const reviewsTruncated = entries.length > MAX_REVIEW_FILES
+  if (reviewsTruncated) entries.sort((a, b) => b.name.localeCompare(a.name))
+  for (const entry of entries.slice(0, MAX_REVIEW_FILES)) {
+    const path = 'notes/reviews/' + entry.name
+    try {
+      const { title, body, updatedAt } = await readReview(directory, entry.name, true)
+      const linked = reviewByPath.get(path)
+      reviews.push({ path, title, updatedAt, excerpt: summarizeMarkdownExcerpt(body), workId: linked?.id ?? null, workTitle: linked?.title ?? null })
+    } catch (error) {
+      // A removed, invalid or unreadable report must not hide the remaining archive.
+      if (!error.status && !error.code) throw error
+    }
+  }
+  reviews.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+  const overview = await readWikiOverview(root, { recentLimit: 0 })
+  const worksByPage = new Map()
+  for (const work of realWorks) {
+    const refs = new Set()
+    for (const source of work.noteMetadata?.sources ?? []) {
+      if (typeof source?.reference !== 'string') continue
+      const rel = normalizeRelPath(source.reference)
+      if (rel) refs.add(rel)
+    }
+    for (const ref of refs) {
+      const list = worksByPage.get(ref) ?? []
+      list.push({ id: work.id, title: work.title, status: work.status, styleId: work.styleId ?? null })
+      worksByPage.set(ref, list)
+    }
+  }
+
+  const pageMap = new Map(overview.pages.map(page => [page.path, page]))
+  const coveredPagePaths = new Set()
+  const topics = overview.topics.map(topic => {
+    const topicPages = overview.pages.filter(page => page.topic === topic.name)
+    let coveredPageCount = 0
+    let contestedCount = 0
+    const workMap = new Map()
+    for (const page of topicPages) {
+      if (page.contested) contestedCount += 1
+      const matched = worksByPage.get(page.path)
+      if (matched?.length) {
+        coveredPageCount += 1
+        coveredPagePaths.add(page.path)
+        for (const work of matched) workMap.set(work.id, work)
+      }
+    }
+    return {
+      name: topic.name,
+      domain: topic.domain || '',
+      pageCount: topicPages.length || topic.count || 0,
+      contestedCount,
+      coveredPageCount,
+      workCount: workMap.size,
+      works: [...workMap.values()],
+    }
+  })
+
+  // Count covered pages even if they do not have a topic assignment
+  for (const ref of worksByPage.keys()) {
+    if (pageMap.has(ref)) coveredPagePaths.add(ref)
+  }
+
+  const contestedPages = overview.pages.filter(page => page.contested)
+  const uncoveredContested = contestedPages
+    .filter(page => !worksByPage.has(page.path))
+    .map(page => ({ path: page.path, title: page.title, topic: page.topic || '', summary: page.summary || '' }))
+
+  return {
+    reviews, reviewsTruncated,
+    topics,
+    uncoveredContested,
+    summary: {
+      totalTopics: topics.length,
+      coveredTopics: topics.filter(topic => topic.workCount > 0).length,
+      totalPages: overview.pages.length,
+      coveredPages: coveredPagePaths.size,
+      totalContested: contestedPages.length,
+      coveredContested: contestedPages.length - uncoveredContested.length,
+      reviewCount: reviews.length,
+    },
+  }
 }

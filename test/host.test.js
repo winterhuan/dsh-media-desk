@@ -48,6 +48,61 @@ test('applyOps 部分失败不影响其余操作', () => {
   assert.equal(state.items.find(i => i.id === 'seed_2').status, 'draft')
 })
 
+test('补录同平台评论保留最新数值快照，排行使用作品平台或最近一次反馈的平台', () => {
+  const snapshot = { itemId: 'w', platform: '公众号', cumulative: true }
+  const state = { items: [{ id: 'w', status: 'draft' }], accounts: [], metrics: [
+    { ...snapshot, date: '2026-12-12', views: 3200, likes: 4 },
+    { ...snapshot, date: '2026-12-11', views: 500 },
+    { ...snapshot, date: '2026-12-13', note: '请补充案例' },
+    { ...snapshot, date: '2026-12-14', platform: 'B站', note: '想看视频版' },
+    { ...snapshot, date: '2026-12-13', platform: 'X', shares: 7 },
+  ] }
+  const data = computeInsights(state)
+  assert.equal(data.views, 3200)
+  assert.equal(data.engaged, 11)
+  assert.equal(data.feedbackCount, 2)
+  assert.equal(data.cumulativeDeduped, 1)
+  assert.equal(data.skipped, 1)
+  assert.equal(data.daily.length, 2)
+  assert.equal(data.published, 0)
+  assert.equal(data.top[0].platform, 'B站')
+  state.items[0].platform = '公众号'
+  assert.equal(computeInsights(state).top[0].platform, '公众号')
+})
+
+test('只修订早间快照的评论保留原时间，同日较晚的快照仍生效', () => {
+  const state = { items: [{ id: 'w' }], metrics: [], accounts: [] }
+  const snapshot = { op: 'add_metric', itemId: 'w', platform: '公众号', cumulative: true }
+  const original = '2026-12-12T00:30:00.000Z'
+  applyOps(state, [{ ...snapshot, date: original, views: 41 }, { ...snapshot, date: '2026-12-12T02:30:00.000Z', views: 82 }])
+  const updated = applyOps(state, [{ op: 'update_metric', id: state.metrics[0].id, note: '补充早间评论' }])
+  assert.deepEqual(updated.errors, [])
+  assert.equal(state.metrics[0].date, original)
+  assert.equal(computeInsights(state).views, 82)
+})
+
+test('无效反馈不改动原记录，同批有效操作照常保存', () => {
+  const original = { id: 'm', platform: '公众号', views: 3200, note: '读者追问' }
+  const state = { metrics: [{ ...original }] }
+  const invalid = [{ platform: null, views: 999 }, { platform: 'invalid' }, { date: 'invalid' },
+    { views: -1 }, { likes: -2 }, { comments: 1.5 }, { shares: '3' }, { saves: Number.MAX_SAFE_INTEGER + 1 },
+    { views: 0, note: ' ' }]
+  const result = applyOps(state, [
+    ...invalid.map(fields => ({ op: 'update_metric', id: 'm', note: '不应写入', ...fields })),
+    { op: 'add_metric', platform: '公众号', views: -1 },
+    { op: 'add_metric', platform: '公众号', note: ' ' },
+    { op: 'add_metric', platform: '公众号', cumulative: true, note: '仅反馈' },
+    { op: 'add_metric', platform: '公众号', cumulative: true, likes: 5 },
+  ])
+  assert.equal(result.errors.length, invalid.length + 2)
+  assert.equal(result.receipts.length, 2)
+  assert.deepEqual(state.metrics[0], original)
+  assert.equal(state.metrics.length, 3)
+  assert.equal(state.metrics[1].cumulative, false)
+  assert.equal(state.metrics[2].cumulative, false)
+  assert.equal(result.receipts[1].text, '记录 公众号 反馈')
+})
+
 test('删除父卡片时子卡片接到上一级', () => {
   const state = seed()
   applyOps(state, [{ op: 'update_item', id: 'seed_2', parentId: 'seed_1' }, { op: 'update_item', id: 'seed_3', parentId: 'seed_2' }, { op: 'delete_item', id: 'seed_2' }])

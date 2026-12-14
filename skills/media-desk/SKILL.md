@@ -22,7 +22,7 @@ description: Collect ideas and sources, research and write articles or spoken sc
 | 成稿与自检 | 按体裁写正文，逐条检查启用规则，修正后保存文件 | [production.md](references/production.md) |
 | 改稿与版本 | 根据反馈直接改当前正文，保留作品身份、来源和固定原稿 | [editing.md](references/editing.md) |
 | 图片与分镜 | 将画面要求交给全局 [image-generation](../image-generation/SKILL.md)，检查并关联结果 | [production.md](references/production.md) |
-| 排期与发布记录 | 记录平台、时区与发布时间，区分待发布和实际发布 | [review.md](references/review.md) |
+| 排期、反馈与复盘档案 | 记录发布表现和读者反馈，从复盘报告提出 Wiki 更新或创建选题 | [review.md](references/review.md) |
 | 复盘与规则学习 | 比较原稿、当前稿和反馈，与已有规则去重，保存待审提案 | [learning.md](references/learning.md) |
 
 作者样文提炼和个人文风设置也按 [learning.md](references/learning.md) 执行。文件缺失、冲突或保存中断时读取 [recovery.md](references/recovery.md)。

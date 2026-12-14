@@ -1,6 +1,7 @@
 // 工作台的唯一写入口：对话、界面操作都走这里，统一校验字段并产出回执。
 // 模型输出也是不可信输入，所以这里只放行白名单字段。
 import { currentLang, platformName, tr } from './i18n.js'
+import { hasMetricCounts, METRIC_COUNTS } from './review.js'
 import { draftFormat, normalizeSources } from './style.js'
 
 export const STATUSES = ['idea', 'outline', 'draft', 'ready', 'published']
@@ -22,7 +23,7 @@ const PERSON_FIELDS = { name: 'text', role: 'text', note: 'text', traits: 'list'
 const ANGLE_FIELDS = { name: 'text', hook: 'text', prompt: 'text' }
 const STYLE_FIELDS = { name: 'text', icon: 'text', summary: 'text', tone: 'text', sentences: 'text', opening: 'text', structure: 'text', logic: 'text', story: 'text', flow: 'text', words: 'list', avoid: 'list', samples: 'list', sources: 'sources' }
 const SKILL_FIELDS = { name: 'text', rule: 'text', source: 'text', status: 'text', confidence: 'num', evidence: 'text', scope: 'text', before: 'text', after: 'text', relatedRuleId: 'text' }
-const METRIC_FIELDS = { itemId: 'id', platform: 'platform', date: 'date', views: 'num', likes: 'num', comments: 'num', shares: 'num', saves: 'num' }
+const METRIC_FIELDS = { itemId: 'id', platform: 'platform', date: 'date', views: 'num', likes: 'num', comments: 'num', shares: 'num', saves: 'num', note: 'text', cumulative: 'bool' }
 const ACCOUNT_FIELDS = { platform: 'text', handle: 'text', url: 'url', followers: 'num', note: 'text', title: 'text', description: 'text', avatar: 'url', fetchedAt: 'date', fetchError: 'text' }
 
 const STRICT = new Set(['sources', 'capture'])
@@ -81,6 +82,28 @@ function pick(fields, input) {
     if (value !== undefined) out[key] = value
   }
   return out
+}
+
+function validateMetric(state, op, current) {
+  const fields = pick(METRIC_FIELDS, op)
+  for (const key of METRIC_COUNTS) {
+    if (op[key] !== undefined && (!Number.isSafeInteger(op[key]) || op[key] < 0)) {
+      throw new Error(tr('反馈指标必须是非负整数'))
+    }
+  }
+  for (const key of Object.keys(METRIC_FIELDS)) {
+    if (op[key] !== undefined && fields[key] === undefined) throw new Error(tr('字段 {key} 格式无效', { key }))
+  }
+  const next = { ...current, ...fields }
+  if (!next.platform) throw new Error(tr('数据需要平台'))
+  if (fields.date === null) throw new Error(tr('字段 {key} 格式无效', { key: 'date' }))
+  if (fields.itemId != null) findById(state.items, fields.itemId)
+  if (!hasMetricCounts(next)) {
+    if (!next.note?.trim()) throw new Error(tr('请至少填写一段读者反馈或一项数据指标'))
+    next.cumulative = false
+  }
+  if (!next.itemId) next.cumulative = false
+  return next
 }
 
 function findById(list, id) {
@@ -286,11 +309,21 @@ const handlers = {
     state.skills = state.skills.filter(row => row.id !== op.id)
     return { text: tr('删除规则「{name}」', { name: skill.name }) }
   },
-  add_metric(state, op) {
-    const metric = { id: newId('m'), date: new Date().toISOString(), views: 0, likes: 0, comments: 0, shares: 0, saves: 0, ...pick(METRIC_FIELDS, op) }
-    if (!metric.platform) throw new Error(tr('数据需要平台'))
+  add_metric(state, op, now) {
+    const metric = validateMetric(state, op, { id: newId('m'), date: now, views: 0, likes: 0, comments: 0, shares: 0, saves: 0 })
     state.metrics.push(metric)
+    if (!metric.views) return { text: tr('记录 {platform} 反馈', { platform: platformName(metric.platform) }) }
     return { text: tr('记录 {platform} 数据 {views} 阅读', { platform: platformName(metric.platform), views: metric.views }) }
+  },
+  update_metric(state, op) {
+    const metric = findById(state.metrics, op.id)
+    Object.assign(metric, validateMetric(state, op, metric))
+    return { text: tr('更新 {platform} 反馈记录', { platform: platformName(metric.platform) }) }
+  },
+  delete_metric(state, op) {
+    const metric = findById(state.metrics, op.id)
+    state.metrics = state.metrics.filter(row => row.id !== op.id)
+    return { text: tr('删除 {platform} 反馈记录', { platform: platformName(metric.platform) }) }
   },
   add_account(state, op, now) {
     const account = { id: newId('ac'), platform: '', handle: '', url: null, followers: null, createdAt: now, ...pick(ACCOUNT_FIELDS, op) }

@@ -1,7 +1,7 @@
 /** Current production uses real native tools and accepts files before the final model reply. */
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { readFile } from 'node:fs/promises'
+import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { nativeRuntime } from './fixtures/native-runtime.js'
 
@@ -161,6 +161,67 @@ test('explicit style and review tasks share Wiki files without activating a styl
   assert.equal(state.items.find(row => row.id === id).reviewPath, reviewPath)
   assert.equal(state.skills.find(row => row.name === 'Clear openings').status, 'proposed')
   assert.match((await runtime.host('notes/source', { id, review: true })).value.text, /original is missing/)
+})
+
+test('report actions keep Wiki proposals read-only and can create a registered idea with a verified source', { timeout: 180000 }, async t => {
+  const recipes = {}
+  const runtime = await nativeRuntime(t, { recipes })
+  const title = 'Checking the source'
+  const reportPath = 'notes/reviews/MD_FIXTURE_REPORT.md'
+  const sourcePath = join(runtime.wiki, 'concepts', 'evidence.md')
+  await mkdir(join(runtime.wiki, 'notes', 'reviews'), { recursive: true })
+  await mkdir(join(runtime.wiki, 'concepts'), { recursive: true })
+  await writeFile(sourcePath, '# Evidence\n\nSample size matters.')
+  await writeFile(join(runtime.wiki, reportPath), '# Review\n\nNext topic: Checking the source. See [[concepts/evidence]].')
+  const create = { name: 'media_desk_edit', arguments: { operations: JSON.stringify([{ op: 'add_item', title, status: 'idea', body: 'How large was the sample?' }]) } }
+  const readReport = { name: 'read', arguments: { file_path: join(runtime.wiki, reportPath) } }
+  recipes.MD_FIXTURE_REPORT = { calls: [readReport, create], reply: 'Awaiting confirmation.' }
+  await runtime.start()
+  const run = async action => {
+    const res = await runtime.host('wiki/review-action', { path: reportPath, action })
+    assert.equal(res.status, 200)
+    const turn = await runtime.turn(res.value.association.sessionId, res.value.requestId)
+    assert.equal(turn.end.data.reason.kind, 'completed')
+    return turn.events.filter(row => row.type === 'tool/result').map(row => row.data.message)
+  }
+  const proposal = await run('wiki')
+  assert.equal(proposal.length, 2)
+  assert.equal(proposal[0].isError, false)
+  assert.equal(proposal[1].isError, true)
+  assert.match(proposal[1].content[0].text, /permits reading only/)
+  const before = (await runtime.host('state')).value.state
+  assert.ok(!before.items.some(row => row.title === title))
+  const ideaPath = join(before.notesRoot, 'works', title + '.md')
+  await runtime.stop()
+  recipes.MD_FIXTURE_REPORT = { calls: [readReport, read, { name: 'read', arguments: { file_path: sourcePath } }, create,
+    { name: 'read', arguments: { file_path: ideaPath } },
+    { name: 'edit', arguments: { file_path: ideaPath, old_string: 'sources: []', new_string: 'sources:\n  - reference: concepts/evidence.md\nwikiLinks: ["[[concepts/evidence]]"]' } },
+    { name: 'media_desk_validate', arguments: { file_path: ideaPath } },
+  ], reply: 'Idea saved.' }
+  await runtime.start()
+  const results = await run('ideas')
+  assert.equal(results.length, 7)
+  for (const message of results) assert.equal(message.isError, false, message.content[0].text)
+  assert.equal(JSON.parse(results.at(-1).content[0].text).valid, true)
+  const idea = (await runtime.host('state')).value.state.items.find(row => row.title === title)
+  assert.equal(idea.status, 'idea')
+  assert.equal(idea.noteMetadata.sources[0].reference, 'concepts/evidence.md')
+  assert.equal(await readFile(sourcePath, 'utf8'), '# Evidence\n\nSample size matters.')
+  // Pasted feedback containing read-only phrases inside the untrusted JSON payload must not block add_metric.
+  await runtime.stop()
+  const addMetric = { name: 'media_desk_edit', arguments: { operations: JSON.stringify([{ op: 'add_metric', itemId: idea.id, platform: '公众号', views: 1200, cumulative: true, note: 'Reader asked for read-only mode and 不要修改原稿' }]) } }
+  recipes.MD_FIXTURE_INGEST = { calls: [addMetric], reply: 'Logged.' }
+  await runtime.start()
+  const ingest = await runtime.host('wiki/ingest-feedback', { workId: idea.id, text: 'MD_FIXTURE_INGEST 公众号阅读 1200，评论区建议只读模式、read-only，不要修改原稿' })
+  assert.equal(ingest.status, 200)
+  const ingestTurn = await runtime.turn(ingest.value.association.sessionId, ingest.value.requestId)
+  assert.equal(ingestTurn.end.data.reason.kind, 'completed')
+  const ingestResults = ingestTurn.events.filter(row => row.type === 'tool/result').map(row => row.data.message)
+  assert.equal(ingestResults.length, 1)
+  assert.equal(ingestResults[0].isError, false, ingestResults[0].content[0].text)
+  const logged = (await runtime.host('state')).value.state.metrics.find(row => row.itemId === idea.id)
+  assert.equal(logged.views, 1200)
+  assert.equal(logged.cumulative, true)
 })
 
 test('cancelling native file production retains its draft, rejects late completion and preserves unrelated queued input', { timeout: 180000 }, async t => {

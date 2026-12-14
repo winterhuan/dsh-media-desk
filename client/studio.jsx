@@ -1,9 +1,11 @@
 import { bundleWikiArtifact, captureUrl, draftOutlineFromWiki, fetchBlogPublicationEntry, manuscriptVersion, readWorkSource } from './desk.js'
+import { hasManuscriptEdits } from '../src/review.js'
+import { openFeedbackDialog, openWorkReviewDialog } from './insights.jsx'
 // 作品会话、当前稿件与按需生成的视觉素材。
 import React from 'react'
 import { ChatPanel } from './chat.jsx'
 import { downloadCover } from './cover.js'
-import { cancelProduce, closeItem, dispatchOps, learnSkills, readWork, regenAsset, registerWorkFile, relinkWorkFile, revealSaved, runProduce, saveProduced, selectWorkLanguage, setDesk, toast, useDesk, watchProduction } from './desk.js'
+import { cancelProduce, closeItem, dispatchOps, readWork, regenAsset, registerWorkFile, relinkWorkFile, revealSaved, runProduce, saveProduced, selectWorkLanguage, setDesk, toast, useDesk, watchProduction } from './desk.js'
 import { plural, t } from './i18n.js'
 import { NativeSessionButton } from './native-session.jsx'
 import { Icon, IconButton } from './ui.jsx'
@@ -363,15 +365,6 @@ function ArticleTile({ item, open, onToggle, onView, tileRef }) {
     await navigator.clipboard.writeText(`# ${item.title || production?.title}\n\n${article}`)
     toast(content ? t('正文已复制') : t('脚本已复制'))
   }
-  const learnEdits = () => setDesk({ dialog: {
-    title: t('从本次修改提炼规则'), submitLabel: t('提炼规则'), initial: { feedback: '' },
-    fields: [
-      { name: 'work', type: 'hidden', label: item.title },
-      { name: 'feedback', type: 'textarea', rows: 6, label: t('本次修改总结（可选）'),
-        hint: t('比较已保存正文与 AI 原稿；可补充已接受的修改要求，待确认建议请注明') },
-    ],
-    onSubmit: values => learnSkills({ workId: item.id, feedback: values.feedback.trim(), expectedContent: content, throwOnError: true }),
-  } })
   const fileDialog = () => setDesk({ dialog: {
     title: content ? t('重新关联作品文件') : t('登记作品文件'),
     submitLabel: content ? t('重新关联') : t('登记'),
@@ -405,7 +398,7 @@ function ArticleTile({ item, open, onToggle, onView, tileRef }) {
       <header className="md-tile-head">
         <h2>{content ? t('正文') : t('脚本')}</h2>
         <span className="md-grow" />
-        {content && ready ? <IconButton icon="spark" label={t('从本次修改提炼规则')} disabled={saving || Boolean(editor) || running} onClick={learnEdits} /> : null}
+        {content && ready ? <IconButton icon="spark" label={t('从本次修改提炼规则')} disabled={saving || Boolean(editor) || running} onClick={() => openWorkReviewDialog(item)} /> : null}
         <IconButton icon="link" label={content ? t('重新关联作品文件') : t('登记作品文件')} disabled={saving} onClick={fileDialog} />
         {content ? <IconButton icon="refresh" label={t('重新读取正文')} disabled={saving || Boolean(editor)} onClick={reload} /> : null}
         {editor ? (
@@ -632,6 +625,7 @@ function Sheet({ item, choices }) {
 }
 
 function ManuscriptDetails({ item }) {
+  const items = useDesk(s => s.state.items)
   const [preview, setPreview] = React.useState(null)
   const [sourcePreview, setSourcePreview] = React.useState(null)
   const [blogData, setBlogData] = React.useState(null)
@@ -684,7 +678,7 @@ function ManuscriptDetails({ item }) {
   const selected = media.filter(row => row.status !== 'skipped')
   const hasWikiOrMedia = sources.some(({ source }) => Boolean(source.reference)) || [item.production?.cover, ...(item.production?.images ?? [])].some(a => a?.status === 'done' && a?.mediaId)
   return <div className="md-note-status">
-    {item.production?.completionKey ? <p role="status">{t(item.production.acceptedSha256 === item.content?.sha256 ? '正文已完成' : '改稿已保存')}{selected.length ? ` · ${t('图片完成 {done}/{total}', { done: selected.filter(row => row.status === 'done').length, total: selected.length })}` : ''}</p>
+    {item.production?.completionKey ? <p role="status">{t(hasManuscriptEdits(item) ? '改稿已保存' : '正文已完成')}{selected.length ? ` · ${t('图片完成 {done}/{total}', { done: selected.filter(row => row.status === 'done').length, total: selected.length })}` : ''}</p>
       : item.body && <p>{t('草稿已保存')}</p>}
     <div className="md-wiki-studio-bar">
       <button type="button" className="md-btn is-small" onClick={() => setDesk({ wikiPicker: { mode: 'attach', workId: item.id } })}>
@@ -698,6 +692,11 @@ function ManuscriptDetails({ item }) {
       {item.content ? (
         <button type="button" className="md-btn is-small" disabled={busy} onClick={() => setDesk({ wikiPromote: { workId: item.id } })}>
           {t('沉淀到 Wiki')}
+        </button>
+      ) : null}
+      {item.content ? (
+        <button type="button" className="md-btn is-small" disabled={busy} onClick={() => openFeedbackDialog({ items, item })}>
+          {t('记录反馈')}
         </button>
       ) : null}
       {item.content ? (

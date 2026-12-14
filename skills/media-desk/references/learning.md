@@ -10,7 +10,7 @@ Observe the selected author sample and return a style card: name, summary, tone,
 
 ## 从修改中学习
 
-Read existing preferences first, including pending proposals. Compare the fixed AI original and current body of the selected work. Use user-supplied feedback to distinguish accepted changes from pending review suggestions. A missing summary is not a blocker. If feedback is absent, compare the saved original and current body directly. Pending review suggestions are not accepted preferences; article-specific lengths, facts, commits and numbers are not general writing preferences.
+Read existing preferences first, including pending proposals. Compare the fixed AI original and current body of the selected work. Ignore frontmatter and generated media and links between <!-- media-desk:wiki-bundle:start --> and <!-- media-desk:wiki-bundle:end --> in both versions. Use user-supplied feedback to distinguish accepted changes from pending review suggestions. A missing summary is not a blocker. If feedback is absent, compare the saved original and current body directly. Pending review suggestions are not accepted preferences; article-specific lengths, facts, commits and numbers are not general writing preferences.
 
 指定作品时只比较该作品。跨作品复盘先选择有依据的作品和已关联指标。当前对话的修改总结就是可用依据，不要求它已存在知识库文件中。
 

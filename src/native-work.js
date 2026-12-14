@@ -19,8 +19,20 @@ const stageText = row => row.kind === 'production'
   : `Media Desk stage ${row.id} (${row.kind}).\n${row.instructions}\nRead media_desk_read for the stage and current Notes version. Submit the structured candidate using media_desk_submit_result, then finish this turn. Do not poll acceptance within this turn: the Host accepts a candidate only after the native turn succeeds. `
   + (row.kind === 'rules' ? 'Write proposal files directly under stage.ruleDirectory, validate them and submit ruleFiles[{id,sha256}] plus pendingReview[]. Do not edit the source work or activate rules.'
     : 'For this structured stage, submit a candidate without editing its current Notes file.')
+function stripJsonDataLines(text) {
+  return text.split('\n').filter(line => {
+    const trimmed = line.trim()
+    if (!trimmed.startsWith('{') || !trimmed.endsWith('}')) return true
+    try {
+      const parsed = JSON.parse(trimmed)
+      return !parsed || typeof parsed !== 'object' || Array.isArray(parsed)
+    } catch {
+      return true
+    }
+  }).join('\n')
+}
 const readonly = messages => messages.some(message => message.source?.kind === 'user'
-  && /\bread[ -]only\b|只读|禁止写入|不要(?:保存|写入|修改)/i.test(message.content.filter(block => block.type === 'text').map(block => block.text).join('\n')))
+  && /\bread[ -]only\b|只读|禁止写入|不要(?:保存|写入|修改)/i.test(stripJsonDataLines(message.content.filter(block => block.type === 'text').map(block => block.text).join('\n'))))
 
 /** One Host service for native stages, ordinary edits and structured stages. */
 export class NativeWork {
@@ -347,7 +359,7 @@ export class NativeWork {
       const { association, state: observed, current } = await this.actor(exec, true, false)
       if (!Array.isArray(operations) || !operations.length || operations.length > 24 || JSON.stringify(operations).length > 200000) throw failure('native/operations-invalid', 'Provide 1–24 bounded operations', 400)
       const workOps = new Set(['update_item', 'delete_item', 'schedule_item', 'set_status', 'save_draft', 'update_production', 'revise_production'])
-      const globalOps = new Set(['add_item', 'add_skill', 'update_skill', 'delete_skill', 'add_style', 'update_style', 'delete_style', 'set_style', 'add_metric', 'add_person', 'update_person', 'delete_person', 'add_angle', 'update_angle', 'delete_angle'])
+      const globalOps = new Set(['add_item', 'add_skill', 'update_skill', 'delete_skill', 'add_style', 'update_style', 'delete_style', 'set_style', 'add_metric', 'update_metric', 'delete_metric', 'add_person', 'update_person', 'delete_person', 'add_angle', 'update_angle', 'delete_angle'])
       const identity = resultId ?? exec.callId
       if (typeof identity !== 'string' || !identity || identity.length > 100) throw failure('native/result-id', 'Invalid result identity', 400)
       const resultKey = `native:${association.id}:${identity}`

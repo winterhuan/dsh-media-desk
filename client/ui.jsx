@@ -120,13 +120,12 @@ export function FormDialog() {
   }, [dialog])
   if (!dialog) return null
   const close = () => setDesk({ dialog: null })
-  const submit = async (event) => {
-    event.preventDefault()
+  const run = async (action) => {
     if (pending) return
     setPending(true)
     setError(null)
     try {
-      await dialog.onSubmit(values)
+      await action(values)
       if (getDesk().dialog === dialog) close()
     } catch (err) {
       if (getDesk().dialog === dialog) setError(err.message)
@@ -136,27 +135,30 @@ export function FormDialog() {
   }
   return (
     <Dialog title={dialog.title} onClose={close}>
-      <form onSubmit={submit} className="md-form" aria-busy={pending}>
-        {dialog.fields.map(field => (
-          field.type === 'hidden' ? <p key={field.name} className="md-muted">{field.label}</p> : <label key={field.name} className="md-field">
-            <span>{field.label}</span>
+      <form onSubmit={event => { event.preventDefault(); run(dialog.onSubmit) }} className="md-form" aria-busy={pending}>
+        {dialog.fields.filter(field => !field.visible || field.visible(values)).map(field => (
+          field.type === 'hidden' ? <p key={field.name} className="md-muted">{field.label}</p> : <label key={field.name} className={field.type === 'checkbox' ? 'md-check' : 'md-field'}>
+            {field.type !== 'checkbox' ? <span>{field.label}</span> : null}
             {field.type === 'checkbox' ? (
-              <input type="checkbox" checked={Boolean(values[field.name])} disabled={pending} onChange={e => setValues(v => ({ ...v, [field.name]: e.target.checked }))} />
+              <><input type="checkbox" checked={Boolean(values[field.name])} disabled={pending} onChange={e => setValues(v => ({ ...v, [field.name]: e.target.checked }))} /><span>{field.label}</span></>
             ) : field.type === 'textarea' ? (
               <textarea rows={field.rows ?? 3} value={values[field.name] ?? ''} placeholder={field.placeholder} required={field.required} disabled={pending} onChange={e => setValues(v => ({ ...v, [field.name]: e.target.value }))} />
             ) : field.type === 'select' ? (
-              <select value={values[field.name] ?? ''} required={field.required} disabled={pending} onChange={e => setValues(v => ({ ...v, [field.name]: e.target.value }))}>
+              <select value={values[field.name] ?? ''} required={field.required} disabled={pending} onChange={event => {
+                const value = event.target.value
+                setValues(v => ({ ...v, [field.name]: value, ...field.onSelect?.(value) }))
+              }}>
                 {field.options.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
               </select>
             ) : (
-              <input type={field.type ?? 'text'} value={values[field.name] ?? ''} placeholder={field.placeholder} required={field.required} disabled={pending} onChange={e => setValues(v => ({ ...v, [field.name]: e.target.value }))} />
+              <input type={field.type ?? 'text'} min={field.min} value={values[field.name] ?? ''} placeholder={field.placeholder} required={field.required} disabled={pending} onChange={e => setValues(v => ({ ...v, [field.name]: e.target.value }))} />
             )}
             {field.hint ? <small>{field.hint}</small> : null}
           </label>
         ))}
         {error ? <p className="md-setup-note is-error md-form-error" role="alert">{error}</p> : null}
         <div className="md-form-foot">
-          {dialog.onDelete ? <button type="button" className="md-btn is-danger" disabled={pending} onClick={() => { dialog.onDelete(); close() }}>{t('删除')}</button> : null}
+          {dialog.onDelete ? <button type="button" className="md-btn is-danger" disabled={pending} onClick={() => run(dialog.onDelete)}>{t('删除')}</button> : null}
           <span style={{ flex: 1 }} />
           <button type="button" className="md-btn" onClick={close}>{t('取消')}</button>
           <button type="submit" className="md-btn is-primary" disabled={pending}>{pending ? t('保存中…') : dialog.submitLabel ?? t('保存')}</button>

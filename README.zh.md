@@ -27,7 +27,7 @@ kind: "package-bundle"
 
 ```sh
 dsh --profile media-desk-dev --from-default-profile web --dump-config
-dsh plugin --profile media-desk-dev add github:winterhuan/dsh-media-desk#v2.7.0-winter.22
+dsh plugin --profile media-desk-dev add github:winterhuan/dsh-media-desk#v2.7.0-winter.23
 dsh --profile media-desk-dev --port 0 --no-open
 ```
 
@@ -59,6 +59,8 @@ Media Desk 提供封面、配图与分镜要求并登记返回文件。插件后
 ### 原生会话
 
 “工作台助手”处理全局查询、风格与复盘，“作品助手 · 标题”处理绑定作品；两者共享 Wiki 文件，各自保留对话。内嵌助手显示 DSH 普通会话，提供原生输入、模型选择、工具历史、问答和批准。**全屏对话**入口（以及顶栏外跳图标）会在工作区全屏打开同一个 Session。新作品 Session 使用作品标题；全局 Session 使用独立的助手标题。开始新对话会停止活动工作，保留已结算的脚本与媒体。原生重命名会保留。关闭工作台或重启 DSH 后仍保留关联的 Session，可以从工作台或原生工作区树重新打开。
+
+在**复盘**中粘贴后台数据或评论，工作台助手会核对作品归属，有歧义时先询问。同一作品同一平台只计最新一条有数值的累计快照，补记评论会保留原快照。复盘比较自动生成的 Wiki 区块以外的正文，报告保存到 `notes/reviews/`。可以从报告发起关联来源的选题创作，或让助手列出拟更新的 Wiki 页面和证据，确认后再写入。
 
 新关联使用现有的 `WIKI_PATH` 目录，未设置时使用 `~/wiki`。Host 配置 `wikiPath` 覆盖该选择。Wiki 同时确定工作区和 `<Wiki>/notes` 根目录；已登记作品的首个 Session 也沿用作品保存的 Wiki。环境变化后，作品和 Session 保留各自保存的根目录，包括使用符号链接的 Notes 目录。缺失的已保存 Wiki 不会被重建。修改原生工作区或 preset 后，需要恢复绑定的 Wiki 和 Media Desk preset，才能再次从工作台打开。
 
@@ -159,7 +161,7 @@ pnpm test
 
 #### 模型看到什么
 
-`media_desk_produce` 在开始成稿时接受脚本／文章体裁和自动生图选择。Host 为本次尝试固定两项选择，并通过所属阶段返回。仅文字模式保留画面描述，供显式补画。 原生 Agent 通过[业务工具](src/native-context.js)读取有界作品、保留草稿引用、冻结写作偏好、选定材料和指标。日常文件编辑使用原生文件工具与只读 `media_desk_validate` 校验。业务操作须满足实际 Session 归属与当前 Notes 版本；选段也保留选择时版本。`media_desk_edit` 的 `revise_production` 操作须匹配当前尝试，修改选中的 Notes 正文或有界画面描述，并返回供 `media_desk_produce` 显式重画的目标。同一结果身份与相同参数返回已保存回执；不同参数报告冲突。新制作以保存文件的实际字节和回执完成；风格提炼与复盘保存 Wiki 文件，不自动启用偏好。旧结构化候选仍须匹配已持久成功的原生轮次。Host 图片任务消费已接受策划；生图工具仅接收图片提示词，不接收文字模型凭据。 全局规则复盘先以 `kind: "work"` 且省略 `id`、传入 null 或空字符串调用 `media_desk_read` 列举作品，再使用返回的作品 ID 读取当前 Notes 和固定 AI 原稿引用。全局阶段的 `workId: null`；阶段和会话关联 ID 不代表作品。指标以 `itemId` 返回关联作品，未关联时为 null；未关联指标不能支持针对某件作品的结论。证据不足时可不提出规则；规则提案须由用户审阅。
+`media_desk_produce` 在开始成稿时接受脚本／文章体裁和自动生图选择。Host 为本次尝试固定两项选择，并通过所属阶段返回。仅文字模式保留画面描述，供显式补画。 原生 Agent 通过[业务工具](src/native-context.js)读取有界作品、保留草稿引用、冻结写作偏好、选定材料和指标。日常文件编辑使用原生文件工具与只读 `media_desk_validate` 校验。业务操作须满足实际 Session 归属与当前 Notes 版本；选段也保留选择时版本。`media_desk_edit` 的 `revise_production` 操作须匹配当前尝试，修改选中的 Notes 正文或有界画面描述，并返回供 `media_desk_produce` 显式重画的目标。同一结果身份与相同参数返回已保存回执；不同参数报告冲突。新制作以保存文件的实际字节和回执完成；风格提炼与复盘保存 Wiki 文件，不自动启用偏好。旧结构化候选仍须匹配已持久成功的原生轮次。Host 图片任务消费已接受策划；生图工具仅接收图片提示词，不接收文字模型凭据。工作台助手通过 `media_desk_edit` 的 `add_metric`、`update_metric` 和 `delete_metric` 管理反馈。全局规则复盘先以 `kind: "work"` 且省略 `id`、传入 null 或空字符串调用 `media_desk_read` 列举作品，再使用返回的作品 ID 读取当前 Notes 和固定 AI 原稿引用。全局阶段的 `workId: null`；阶段和会话关联 ID 不代表作品。指标以 `itemId` 返回关联作品，未关联时为 null；未关联指标不能支持针对某件作品的结论。证据不足时可不提出规则；规则提案须由用户审阅。
 
 #### Token 影响
 

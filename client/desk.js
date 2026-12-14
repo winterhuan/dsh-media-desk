@@ -6,7 +6,7 @@ import { lang, plural, setLanguagePreference, t } from './i18n.js'
 const BASE = 'media-desk/'
 
 let snapshot = {
-  state: null, wikiSkills: [], error: null,
+  state: null, wikiSkills: [], reviewStamp: null, error: null,
   view: 'home', mode: 'scatter', focusId: null, sheetOrigin: null, dockOpen: true, studioDock: false, chatQuote: null, query: '', kindFilter: 'all', related: null,
   live: {}, settings: null, settingsOpen: false, notesRecovery: false, wikiPicker: null, wikiPromote: null, wikiSuggestions: null, toast: null, capture: null, dialog: null,
 }
@@ -35,7 +35,7 @@ async function request(path, body) {
     method: 'POST', headers: { 'content-type': 'application/json', 'x-media-desk-lang': lang() }, body: JSON.stringify(body),
   })
   const data = await res.json().catch(() => ({}))
-  if (!res.ok) throw Object.assign(new Error(data.error || t('请求失败（{status}）', { status: res.status })), { code: data.code, pendingId: data.pendingId, canRetry: data.canRetry })
+  if (!res.ok) throw Object.assign(new Error(data.error || t('请求失败（{status}）', { status: res.status })), { status: res.status, code: data.code, pendingId: data.pendingId, canRetry: data.canRetry })
   return data
 }
 
@@ -56,7 +56,7 @@ export async function loadDesk() {
     const settings = await request('settings')
     setLanguagePreference(settings.language)
     const data = await request('state')
-    setDesk({ settings, state: data.state, wikiSkills: data.wikiSkills ?? [], error: null })
+    setDesk({ settings, state: data.state, wikiSkills: data.wikiSkills ?? [], reviewStamp: data.reviewStamp, error: null })
   } catch (err) {
     setDesk({ error: err.message })
   }
@@ -86,13 +86,13 @@ export async function newNativeConversation(workId) {
   return (await request('chat/clear', { workId })).association
 }
 
-export async function dispatchOps(ops, { label = t('操作'), undoable = true, silent = false, expectedContent, throwOnError = false } = {}) {
+export async function dispatchOps(ops, { label = t('操作'), undoable = true, silent = false, expectedContent, atomic, throwOnError = false } = {}) {
   try {
     const versions = expectedContent ?? Object.fromEntries(ops.flatMap(op => {
       const content = snapshot.state?.items.find(item => item.id === op.id)?.content
       return content ? [[op.id, { revision: content.revision, sha256: content.sha256 }]] : []
     }))
-    const data = await request('ops', { ops, label, undoable, expectedContent: versions })
+    const data = await request('ops', { ops, label, undoable, atomic, expectedContent: versions })
     setDesk({ state: data.state })
     if (data.errors?.length && throwOnError) throw new Error(data.errors[0])
     if (data.errors?.length) toast(data.errors[0], { error: true })
@@ -438,14 +438,50 @@ export async function extractStyle(payload) {
   }
 }
 
-export async function learnSkills({ workId, feedback, expectedContent, throwOnError = false } = {}) {
+export async function learnSkills({ workId, scope, feedback, expectedContent, throwOnError = false } = {}) {
   try {
-    const data = await request('skills/learn', { workId, feedback, expectedContent })
+    const data = await request('skills/learn', { workId, scope, feedback, expectedContent })
     installNotesState(data)
-    setDesk({ dockOpen: true, ...(workId ? { focusId: null, view: 'style' } : {}) })
-    toast(t('已开始提炼，完成后在写作规则中审阅启用'))
+    setDesk({ dockOpen: true, ...(workId ? { focusId: null, view: 'insights' } : {}) })
+    toast(t(scope === 'periodic' ? '已发起阶段复盘，助手将在右侧整理报告与建议' : '已开始复盘，完成后可查看报告与规则提案'))
   } catch (err) {
     if (throwOnError) throw err
+    report(err)
+  }
+}
+
+/** @returns {Promise<object>} Bound Wiki reviews archive and topic conversion coverage. */
+export async function fetchWikiReviewHub() {
+  return request('wiki/review-hub')
+}
+
+/** @returns {Promise<{path: string, title: string, text: string, updatedAt: string, truncated: boolean}>} Report preview and version for the selected archive entry. */
+export async function readWikiReviewFile(path) {
+  return request('wiki/review-file', { path })
+}
+
+/**
+ * @param {object} input - Pasted feedback and optional target work.
+ * @returns {Promise<void>} Resolves on dispatch. The form displays any rejection and retains the input.
+ */
+export async function ingestFeedbackText({ text, workId }) {
+  const data = await request('wiki/ingest-feedback', { text, workId })
+  setDesk({ state: data.state, dockOpen: true })
+  toast(t('已交给助手解析并录入反馈'))
+}
+
+/**
+ * @param {object} review - Previewed report with path and modification time.
+ * @param {'wiki'|'ideas'} action - Request a Wiki proposal or create linked ideas.
+ * @returns {Promise<void>} Dispatches to the workbench assistant and reports the outcome.
+ */
+export async function actOnReview({ path, updatedAt }, action, { onStale } = {}) {
+  try {
+    const data = await request('wiki/review-action', { path, updatedAt, action })
+    setDesk({ state: data.state, dockOpen: true })
+    toast(t(action === 'wiki' ? '助手将列出 Wiki 更新建议，等你确认后再写入' : '已请助手根据复盘创建选题并关联来源'))
+  } catch (err) {
+    if (err.status === 409) onStale?.()
     report(err)
   }
 }
@@ -467,7 +503,7 @@ export function watchDesk() {
     while (!stopped) {
       try {
         const data = await request('state')
-        if (!stopped) { installNotesState(data); setDesk({ error: null }) }
+        if (!stopped) setDesk({ state: data.state, reviewStamp: data.reviewStamp, error: null })
       } catch (error) { if (!stopped) setDesk({ error: error.message }) }
       await new Promise(resolve => setTimeout(resolve, 1500))
     }

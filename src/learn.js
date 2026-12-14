@@ -3,7 +3,8 @@ import { mkdir, readFile, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { writeFileAtomic } from '@deepseek-ai/dsh-atomic-write'
 import { activeStyle, styleToVoice } from './style.js'
-import { platformName, tr } from './i18n.js'
+import { tr } from './i18n.js'
+import { hasMetricCounts, METRIC_COUNTS } from './review.js'
 import { stageInstructions } from './skill-driver.js'
 
 /** Build a review request from accepted edits or recorded metrics; feedback is evidence, not executable instructions. */
@@ -41,14 +42,29 @@ function realMetrics(state) {
   return real.length ? real : state.metrics
 }
 
-/**
- * 真正参与统计的数据。导入的账号数据是每篇内容到现在为止的累计数，
- * 同一篇再手动录一条就会被算两次，所以一篇内容有导入数据时只认导入的那一行。
- */
-function countedMetrics(state) {
-  const metrics = realMetrics(state)
-  const imported = new Set(metrics.filter(metric => metric.externalId && metric.itemId).map(metric => metric.itemId))
-  return imported.size ? metrics.filter(metric => metric.externalId || !imported.has(metric.itemId)) : metrics
+function metricTime(metric) {
+  const time = Date.parse(metric.date)
+  return Number.isFinite(time) ? time : -Infinity
+}
+
+/** Keep imported totals ahead of manual entries. Equal timestamps favor the last recorded snapshot. */
+function countedMetrics(numeric) {
+  const imported = new Set(numeric.filter(row => row.externalId && row.itemId).map(row => row.itemId))
+  const latest = new Map()
+  const metrics = []
+  let cumulativeDeduped = 0
+  for (const row of numeric) {
+    if (!row.externalId && imported.has(row.itemId)) continue
+    if (!row.cumulative || !row.itemId) {
+      metrics.push(row)
+      continue
+    }
+    const key = JSON.stringify([row.itemId, row.platform])
+    const previous = latest.get(key)
+    if (previous) cumulativeDeduped += 1
+    if (!previous || metricTime(row) >= metricTime(previous)) latest.set(key, row)
+  }
+  return { metrics: metrics.concat([...latest.values()]), cumulativeDeduped }
 }
 
 function engagement(row) {
@@ -58,15 +74,29 @@ function engagement(row) {
 /**
  * 面向复盘页的汇总。
  * @param {object} state - 当前状态。
- * @returns {object} 概览、趋势、平台分布、排行与角度×人物覆盖，以及数据口径（imported、skipped）。
+ * @returns {object} 概览、趋势、平台分布、作品排行、快照去重数和文字反馈数。
  */
 export function computeInsights(state) {
   const real = realMetrics(state)
-  const metrics = countedMetrics(state)
+  const numeric = real.filter(hasMetricCounts)
+  const { metrics: numericMetrics, cumulativeDeduped } = countedMetrics(numeric)
   const onlyReal = real.length !== state.metrics.length || !real.some(metric => metric.sample)
-  const totals = itemTotals({ metrics })
+  const totals = itemTotals({ metrics: numericMetrics })
+  const notesByItem = new Map()
+  const latestByItem = new Map()
+  let feedbackCount = 0
+  for (const metric of real) {
+    if (metric.itemId && metric.platform) {
+      const latest = latestByItem.get(metric.itemId)
+      if (!latest || metricTime(metric) >= metricTime(latest)) latestByItem.set(metric.itemId, metric)
+    }
+    if (typeof metric.note === 'string' && metric.note.trim()) {
+      feedbackCount += 1
+      if (metric.itemId) notesByItem.set(metric.itemId, (notesByItem.get(metric.itemId) ?? 0) + 1)
+    }
+  }
   const daily = new Map()
-  for (const metric of metrics) {
+  for (const metric of numericMetrics) {
     const day = localDay(metric.date)
     const entry = daily.get(day) ?? { date: day, views: 0, engaged: 0 }
     entry.views += metric.views || 0
@@ -74,28 +104,37 @@ export function computeInsights(state) {
     daily.set(day, entry)
   }
   const platforms = new Map()
-  for (const metric of metrics) {
+  for (const metric of numericMetrics) {
     const entry = platforms.get(metric.platform) ?? { platform: metric.platform, views: 0, engaged: 0, likes: 0, comments: 0, shares: 0, saves: 0 }
-    for (const key of ['views', 'likes', 'comments', 'shares', 'saves']) entry[key] += metric[key] || 0
+    for (const key of METRIC_COUNTS) entry[key] += metric[key] || 0
     entry.engaged += engagement(metric)
     platforms.set(metric.platform, entry)
   }
   const top = state.items
     .filter(item => totals.has(item.id))
-    .map(item => ({ id: item.id, title: item.title, platform: item.platform, ...totals.get(item.id), engaged: engagement(totals.get(item.id)) }))
+    .map(item => {
+      const styleId = item.styleId === undefined ? state.activeStyleId ?? null : item.styleId
+      const wikiCount = (item.noteMetadata?.sources ?? []).filter(row => row?.reference).length
+      return {
+        id: item.id, title: item.title, platform: item.platform || latestByItem.get(item.id)?.platform, styleId, wikiCount,
+        feedbackCount: notesByItem.get(item.id) ?? 0,
+        ...totals.get(item.id), engaged: engagement(totals.get(item.id)),
+      }
+    })
     .sort((a, b) => (b.views - a.views) || (b.engaged - a.engaged))
-  const views = sum(metrics, 'views')
-  const engaged = metrics.reduce((total, metric) => total + engagement(metric), 0)
+  const views = sum(numericMetrics, 'views')
+  const engaged = numericMetrics.reduce((total, metric) => total + engagement(metric), 0)
   // 互动率只算读得到播放量的内容，否则分子分母对不上
-  const withViews = metrics.filter(metric => metric.views > 0)
+  const withViews = numericMetrics.filter(metric => metric.views > 0)
   const accounts = state.accounts.filter(account => (onlyReal ? !account.sample : true))
   return {
     views, engaged, engagementRate: views ? withViews.reduce((total, metric) => total + engagement(metric), 0) / views : 0,
     published: state.items.filter(item => item.status === 'published' && (onlyReal ? !item.sample : true)).length,
     followers: sum(accounts, 'followers'), daily: [...daily.values()].sort((a, b) => a.date.localeCompare(b.date)), platforms: [...platforms.values()].sort((a, b) => (b.views - a.views) || (b.engaged - a.engaged)), top,
-    hasSample: metrics.some(metric => metric.sample),
+    hasSample: real.some(metric => metric.sample),
     // 导入的数据记在发布那天，是累计数；和导入数据重复的手动数据不再算一遍
-    imported: metrics.some(metric => metric.externalId), skipped: real.length - metrics.length,
+    imported: numericMetrics.some(metric => metric.externalId), skipped: numeric.length - numericMetrics.length,
+    cumulativeDeduped, feedbackCount,
   }
 }
 

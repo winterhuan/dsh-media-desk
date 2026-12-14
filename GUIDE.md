@@ -55,13 +55,19 @@ The Agent writes proposals directly to `notes/preferences/rules/<rule-id>.md`; o
 - **Content board:** move works through idea, outline, draft, ready and published.
 - **Styles:** choose a writing style and retain custom style cards.
 - **Schedule:** place a work on the calendar; publish manually and update its status.
-- **Insights:** enter work metrics manually or paste platform-summary CSV; review observations and propose writing rules.
+- **Insights** lets you log feedback, review edits, see which Wiki topics your work covers and open archived reviews.
 
 Select a built-in style or extract a custom style from explicitly pasted or selected webpage author samples. Knowledge summaries supply evidence rather than author style. Review generated rule proposals and enable the ones you want. Exporting `media-desk-voice` uses the currently active custom style and rules; an old exported skill cannot silently reactivate a disabled rule.
 
-Choose **Learn rules from these edits** in a work’s **Body** tile or explicitly ask the assistant to learn, optionally providing an edit summary. The assistant reads existing rules first, compares the body with fixed AI originals and deduplicates using feedback; ordinary edits do not automatically generate rules. Article lengths, parameters and numbers do not become general preferences; pending suggestions remain separately in `notes/reviews/<work-id>.md`. **Style → Writing rules** shows evidence, scope, edit examples and related rules for review and enabling. Enable rules before starting production. Each attempt reads fixed preference versions and must submit a check for every enabled rule. Expand the checks below the body; these are assistant reports and need rechecking after later edits.
+Choose **Review** in the Insights queue or **Learn rules from these edits** in a work’s **Body** tile. You can add an edit summary or leave it blank. The assistant checks existing rules and compares the saved text with the fixed AI original, ignoring file metadata and generated illustrations and links. Ordinary edits do not trigger learning. Keep pending suggestions in `notes/reviews/<work-id>.md`. Article lengths, parameters and numbers apply to the individual work.
 
-Automatic account collection and its Monid setup are unavailable. Historical accounts, collected posts, ordinary links and metrics remain. Manual metrics can link to a work; CSV represents platform totals. For a work with imported cumulative metrics, insights exclude its manual metrics to avoid counting both. Unassociated CSV totals remain additive; repeatedly importing the same cumulative snapshot can still count it more than once. These summaries do not provide live per-post updates or prove that a writing rule caused an outcome.
+Review evidence, scope, examples and related rules under **Styles → Writing rules**. Enable the rules you want before starting production. Each attempt uses fixed preference versions and requires a check for each enabled rule. Expand the assistant’s checks below the body and recheck after edits.
+
+Use **Log feedback** in Insights or the work editor to save reader comments alone or add counts. Selecting an unpublished work checks the option to mark it published on the chosen platform. Clear the checkbox to keep its status. You still publish on the platform yourself. Use **Paste for assistant** for raw analytics, comments or a summary. The assistant checks matches and leaves publication status unchanged. Edit or delete recent entries in **Feedback log**.
+
+For each work and platform, only the latest numeric cumulative snapshot counts. Daily increments add up separately, so avoid overlapping periods. A comment alone preserves the previous snapshot. Unlinked entries add to platform observations only. When a work has imported totals, those take precedence over manual counts. Historical accounts, posts, links and metrics remain available. There is no automatic account collection, Monid setup or live post tracking.
+
+Use **Run periodic review** to compare recent works, even without metrics. **Wiki topic coverage** uses the works’ linked sources. Select a topic or browse unused contested pages to start a new work. The **Wiki review archive** lists up to 200 reports in `notes/reviews/`. Open a report and choose **Suggest Wiki updates** to inspect target pages and evidence before confirming changes, or **Create ideas from review** to ask the assistant to check for duplicates and create ideas with verified sources.
 
 <a id="images-and-export"></a>
 ## Images and export

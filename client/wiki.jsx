@@ -62,8 +62,8 @@ export function WikiPickerDialog() {
     if (!picker) return
     setTab(picker.tab ?? 'pages')
     setQuery(picker.initialQuery ?? '')
-    setTopic('all')
-    setSignalFilter('all')
+    setTopic(picker.initialTopic ?? 'all')
+    setSignalFilter(picker.initialSignal ?? 'all')
     setSelected(Array.isArray(picker.initialPaths) ? [...picker.initialPaths] : [])
     setTitle(picker.initialTitle ?? '')
     setNote(picker.initialBody ?? '')
@@ -128,8 +128,10 @@ export function WikiPickerDialog() {
 
   const q = normalizeQuery(query)
   const pages = overview?.pages ?? []
+  const uncovered = signalFilter === 'contested' && picker.uncoveredPaths ? new Set(picker.uncoveredPaths) : null
   const filteredPages = pages.filter(page =>
-    (topic === 'all' || page.topic === topic)
+    (!uncovered || uncovered.has(page.path))
+    && (topic === 'all' || page.topic === topic)
     && (signalFilter === 'all' || (signalFilter === 'contested' ? page.contested === true : page.confidence === 'high'))
     && matchesPage(page, q))
   const recent = overview?.recent ?? []
@@ -182,7 +184,7 @@ export function WikiPickerDialog() {
               <div className="md-wiki-signals">
                 {overview.contestedCount ? (
                   <button type="button" className={`md-wiki-chip ${signalFilter === 'contested' ? 'is-on' : ''}`} onClick={() => setSignalFilter(v => v === 'contested' ? 'all' : 'contested')}>
-                    {t('有争议 ({n})', { n: overview.contestedCount })}
+                    {t(picker.uncoveredPaths ? '未挖争议选题 ({n})' : '有争议 ({n})', { n: picker.uncoveredPaths?.length ?? overview.contestedCount })}
                   </button>
                 ) : null}
                 {overview.highConfidenceCount ? (
