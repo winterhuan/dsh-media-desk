@@ -88,7 +88,7 @@ export async function nativeRuntime(t, options = {}) {
     log = ''
     const port = options.reusePort && baseUrl ? new URL(baseUrl).port : '0'
     child = spawn(process.execPath, [cli, '--profile', profile, '--patch', overlay, '--host', '127.0.0.1', '--port', port, '--no-open'], {
-      cwd: wiki, env: { ...env, ...environment }, stdio: ['ignore', 'pipe', 'pipe', ...(process.platform === 'win32' ? ['ipc'] : [])], windowsHide: true,
+      cwd: options.cwdOutsideWiki ? root : wiki, env: { ...env, ...environment }, stdio: ['ignore', 'pipe', 'pipe', ...(process.platform === 'win32' ? ['ipc'] : [])], windowsHide: true,
     })
     const current = child
     exited = new Promise((resolve, reject) => {

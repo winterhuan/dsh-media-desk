@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { mkdtemp, mkdir, readFile, readdir, rename, rm, unlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, sep } from 'node:path'
 import { WriteOwner } from '../src/write-owner.js'
 import { Store } from '../src/store.js'
 import { Notes } from '../src/notes.js'
@@ -73,7 +73,7 @@ test('整理后回滚还原仅由保存日志引用的历史文件，下一次�
     await edit([{ op: 'add_item', title: 'Another work', body: 'Independent text', language: 'en' }])
     return store.migration.backup({ reuse: false })
   })
-  const candidates = backup.entries.filter(entry => /history\/index%3A[^/]+\/.*-candidate\.md$/.test(entry.source))
+  const candidates = backup.entries.filter(entry => /history\/index%3A[^/]+\/.*-candidate\.md$/.test(entry.source.split(sep).join('/')))
   assert.ok(candidates.length >= 2)
   for (let version = 1; version <= 9; version++) await edit([{ op: 'update_item', id, body: `Version ${version}` }])
   await owner.drain()

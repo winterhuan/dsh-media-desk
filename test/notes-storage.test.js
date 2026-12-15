@@ -192,7 +192,8 @@ test('保存的 Wiki 消失时不重建其父目录，其他 Wiki 默认值不�
 })
 
 test('运行期间 Wiki 消失也不能在新作品写入时递归重建目录', { timeout: 180000 }, async t => {
-  const runtime = await nativeRuntime(t)
+  // Windows locks a running process's working directory against rename.
+  const runtime = await nativeRuntime(t, { cwdOutsideWiki: true })
   const originalIndex = 'Preserve the independently maintained Wiki index.\n'
   await writeFile(join(runtime.wiki, 'index.md'), originalIndex)
   await runtime.start()

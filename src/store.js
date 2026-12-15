@@ -3,7 +3,7 @@
 import { mkdir, open, readFile, realpath, stat, unlink } from 'node:fs/promises'
 import { readFileSync, renameSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { join, relative, resolve } from 'node:path'
+import { isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { createHash, randomUUID } from 'node:crypto'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -235,10 +235,10 @@ export class Store {
       throw error
     })
     const rel = relative(root, path)
-    if (!rel || rel.startsWith('..') || !rel.endsWith('.md')) throw Object.assign(new Error('Source must be a Markdown file inside the bound Wiki'), { status: 400 })
+    if (!rel || isAbsolute(rel) || rel.startsWith('..') || !rel.endsWith('.md')) throw Object.assign(new Error('Source must be a Markdown file inside the bound Wiki'), { status: 400 })
     const info = await stat(path)
     if (!info.isFile() || info.size > 4000000) throw Object.assign(new Error('Source is not a readable Markdown file'), { status: 400 })
-    return { path: rel, text: await readFile(path, 'utf8') }
+    return { path: rel.split(sep).join('/'), text: await readFile(path, 'utf8') }
   }
 
   /** Read or restore a retained manuscript without changing its media, schedule or fixed original. */

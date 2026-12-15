@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import { marketInstallTarget, parseMarketIndex } from '@deepseek-ai/dsh-plugin-market-index'
@@ -19,12 +20,20 @@ test('index.json：官方校验器接受，安装地址指向 fork 固定 Git �
   assert.ok(marketInstallTarget(plugin.name, version).spec.includes(version.source.commit))
 })
 
-test('index.json：列表里的版本和 engines 与 package.json 一致', () => {
+test('index.json：版本和 engines 与索引固定提交的 package.json 一致', () => {
   const index = JSON.parse(readFileSync(new URL('../index.json', import.meta.url), 'utf8'))
   const manifest = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
   const plugin = index.plugins.find(entry => entry.name === manifest.name)
   assert.ok(plugin, 'index.json 里没有当前包名')
-  assert.equal(plugin.versions[0].engines.dsh, manifest.engines.dsh)
+  const [version] = plugin.versions
+  assert.match(version.source.commit, /^[a-f0-9]{40}$/)
+  const released = JSON.parse(execFileSync('git', ['show', version.source.commit + ':package.json'], {
+    cwd: new URL('../', import.meta.url), encoding: 'utf8',
+  }))
+  assert.equal(released.name, manifest.name)
+  assert.equal(version.version, released.version)
+  assert.deepEqual(version.engines, released.engines)
+  if (version.version === manifest.version) assert.deepEqual(version.engines, manifest.engines)
 })
 
 test('官方校验器：engines.dsh 不是 SemVer 区间时整份索引被拒', () => {
