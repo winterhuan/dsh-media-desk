@@ -1,7 +1,7 @@
 // 一键保存：把成稿写成一个普通文件夹，脚本、封面、配图和分镜都在里面。
 import { existsSync } from 'node:fs'
 import { createHash } from 'node:crypto'
-import { copyFile, mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { extname, join } from 'node:path'
 import { currentLang, tr } from './i18n.js'
@@ -68,7 +68,7 @@ export async function saveProduction(production, { filesDir, exportDir, videoCov
 
   const cover = await copy(production.cover, names.cover)
   if (videoCover) {
-    if (production.cover?.src && !cover) throw new Error('The original cover is unavailable; regenerate the composed cover before export')
+    if (production.cover?.src && !cover) throw Object.assign(new Error('The original cover is unavailable; regenerate the composed cover before export'), { status: 409 })
     await writeFile(join(target, names.videoCover), videoCover)
     files.push(names.videoCover)
     manifest.videoCover = { file: names.videoCover, sha256: fingerprint(videoCover), source: production.cover?.media ?? null, text: production.coverText || production.title }
@@ -88,7 +88,12 @@ export async function saveProduction(production, { filesDir, exportDir, videoCov
   for (const { image, file } of figures) {
     if (!file) continue
     const line = `\n\n![${image.caption ?? ''}](${file})`
-    const at = sections.findIndex(part => image.anchor && part.startsWith(`## ${image.anchor}`))
+    let at = -1
+    if (image.anchor) {
+      const heading = `## ${image.anchor}`
+      at = sections.findIndex(part => part.split(/\r?\n/, 1)[0].trim() === heading)
+      if (at < 0) at = sections.findIndex(part => part.startsWith(heading))
+    }
     if (at >= 0) sections[at] = `${sections[at].trimEnd()}${line}\n`
     else unplaced.push(line)
   }
@@ -104,7 +109,11 @@ export async function saveProduction(production, { filesDir, exportDir, videoCov
     files.push(names.board)
   }
   const sources = production.sources ?? []
-  await writeFile(join(target, 'sources.md'), sources.map(row => `- ${row.title}: ${row.reference} (${row.date}) — ${row.limitations}`).join('\n') + '\n', { flag: 'wx' })
+  const field = value => value === undefined || value === null ? '' : String(value)
+  await writeFile(join(target, 'sources.md'), sources.map(row => {
+    const source = row ?? {}
+    return `- ${field(source.title)}: ${field(source.reference)} (${field(source.date)}) — ${field(source.limitations)}`
+  }).join('\n') + '\n', { flag: 'wx' })
   files.push('sources.md')
   manifest.articleSha256 = fingerprint(Buffer.from(production.article ?? ''))
   await writeFile(join(target, 'manifest.json'), JSON.stringify(manifest, null, 2), { flag: 'wx' })

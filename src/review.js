@@ -22,8 +22,22 @@ export function stripManagedBundle(body) {
  * @returns {boolean} Whether the saved prose differs from that original, excluding frontmatter and managed blocks.
  */
 export function hasManuscriptEdits(item) {
-  const original = item.production?.aiArticle
-  if (typeof original !== 'string' || typeof item.body !== 'string') return false
+  if (!item || typeof item.body !== 'string') return false
   const prose = body => stripManagedBundle(body).replaceAll('\r\n', '\n').trimEnd()
-  return prose(original) !== prose(item.body)
+  const currentBody = prose(item.body)
+  const drafts = Object.values(item.drafts ?? {}).filter(Boolean)
+  const currentDraft = drafts.find(row => row.current && (typeof row.aiText === 'string' || row.aiVersion))
+  if (currentDraft) {
+    if (typeof currentDraft.aiText === 'string') return prose(currentDraft.aiText) !== currentBody
+    if (currentDraft.aiVersion?.sha256 && item.content?.sha256) return currentDraft.aiVersion.sha256 !== item.content.sha256
+    return false
+  }
+  const original = item.production?.aiArticle
+  if (typeof original === 'string') return prose(original) !== currentBody
+  if (item.production?.aiVersion?.sha256 && item.content?.sha256) return item.production.aiVersion.sha256 !== item.content.sha256
+  const draft = drafts.find(row => typeof row.aiText === 'string' || row.aiVersion)
+  if (!draft) return false
+  if (typeof draft.aiText === 'string') return prose(draft.aiText) !== currentBody
+  if (draft.aiVersion?.sha256 && item.content?.sha256) return draft.aiVersion.sha256 !== item.content.sha256
+  return false
 }

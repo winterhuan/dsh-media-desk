@@ -153,26 +153,95 @@ export function posterOf(item) {
   return item.media.poster || (item.kind === 'video' ? null : item.media.src)
 }
 
+const BUNDLE_START = '<!-- media-desk:wiki-bundle:start -->'
+const MANAGED_BUNDLE = /(?:\r?\n(?:\r?\n)?---\r?\n(?:\r?\n)?)?<!-- media-desk:wiki-bundle:start -->[\s\S]*?<!-- media-desk:wiki-bundle:end -->/g
+
+/** 剥离「写入配图与关联」生成的内部 bundle 注释与分隔线，得到用户可读的净正文。 */
+export function stripManagedBundle(text) {
+  const source = String(text ?? '')
+  if (!source.includes(BUNDLE_START)) return source
+  return source.replace(MANAGED_BUNDLE, '').replace(/\n{3,}/g, '\n\n').trimEnd()
+}
+
+/** 快记与采集弹窗共用的标题/正文拆分：短句只放标题，不把同一句渲染两遍。 */
+export function noteParts(text) {
+  const value = String(text ?? '').trim()
+  if (!value) return { title: '', body: '' }
+  const first = value.split(/[。！？\n]|[.!?](?=\s|$)/)[0].trim() || value
+  const title = first.slice(0, 40)
+  const body = value.length > title.length ? value : ''
+  return { title, body }
+}
+
+/** 校验发布链接：缺协议但像域名时自动补 https://，明显非法时返回错误标记。 */
+export function normalizePublishedUrl(raw) {
+  const clean = String(raw ?? '').trim()
+  if (!clean) return { value: null }
+  if (/\s/.test(clean)) return { error: 'invalid' }
+  let candidate = clean
+  if (!/^[a-z][a-z0-9+.-]*:/i.test(candidate)) {
+    if (/^[\w-]+(?:\.[\w-]+)+(?::\d+)?(?:[/?#].*)?$/i.test(candidate)) candidate = `https://${candidate}`
+    else return { error: 'invalid' }
+  }
+  try {
+    const url = new URL(candidate)
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') return { error: 'invalid' }
+    return { value: candidate }
+  } catch {
+    return { error: 'invalid' }
+  }
+}
+
 function escapeHtml(text) {
   return text.replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]))
 }
 
 function inline(text) {
-  return escapeHtml(text)
-    .replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>')
-    .replace(/`([^`]+)`/g, '<code>$1</code>')
-    .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
-    .replace(/\*([^*]+)\*/g, '<em>$1</em>')
+  const source = String(text ?? '')
+  // 先切出行内代码，代码里的 * 和链接语法不参与后续解析
+  const parts = []
+  const pattern = /`([^`]+)`/g
+  let last = 0
+  let match
+  while ((match = pattern.exec(source))) {
+    if (match.index > last) parts.push({ code: false, text: source.slice(last, match.index) })
+    parts.push({ code: true, text: match[1] })
+    last = pattern.lastIndex
+  }
+  if (last < source.length) parts.push({ code: false, text: source.slice(last) })
+  return parts.map((part) => {
+    if (part.code) return `<code>${escapeHtml(part.text)}</code>`
+    let html = escapeHtml(part.text)
+    html = html.replace(/!\[([^\]]*)\]\((https?:\/\/[^\s)]+)\)/g, '<img src="$2" alt="$1" loading="lazy" referrerpolicy="no-referrer">')
+    html = html.replace(/\[\[([^\]|]+?)(?:\|([^\]]+))?\]\]/g, (_, target, label) => `<span class="md-wikilink" title="${target.trim()}">${(label || target).trim()}</span>`)
+    html = html.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>')
+    html = html.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
+    html = html.replace(/(^|[^*])\*([^*\n]+)\*(?!\*)/g, '$1<em>$2</em>')
+    return html
+  }).join('')
 }
 
 /** 草稿预览用的极简 Markdown：先转义，再处理结构，模型输出里的 HTML 不会被执行。 */
 export function renderMarkdown(source) {
-  const lines = source.split('\n')
+  const lines = String(source ?? '').replace(/\r\n?/g, '\n').split('\n')
   const out = []
   let i = 0
   while (i < lines.length) {
     const line = lines[i]
     if (/^\s*$/.test(line)) { i += 1; continue }
+    const fence = /^\s*(`{3,}|~{3,})([^\n]*)$/.exec(line)
+    if (fence && !(fence[1][0] === '`' && fence[2].includes('`'))) {
+      const marker = fence[1]
+      const lang = fence[2].trim().split(/\s+/)[0] || ''
+      const close = new RegExp(`^\\s*${marker[0]}{${marker.length},}\\s*$`)
+      const code = []
+      i += 1
+      while (i < lines.length && !close.test(lines[i])) { code.push(lines[i]); i += 1 }
+      if (i < lines.length) i += 1
+      out.push(`<pre${lang ? ` data-lang="${escapeHtml(lang)}"` : ''}><code>${escapeHtml(code.join('\n'))}</code></pre>`)
+      continue
+    }
+    if (/^\s*(?:-{3,}|\*{3,}|_{3,})\s*$/.test(line)) { out.push('<hr>'); i += 1; continue }
     const heading = /^(#{1,4})\s+(.*)$/.exec(line)
     if (heading) { out.push(`<h${heading[1].length}>${inline(heading[2])}</h${heading[1].length}>`); i += 1; continue }
     if (/^>\s?/.test(line)) {
@@ -198,7 +267,7 @@ export function renderMarkdown(source) {
       continue
     }
     const para = []
-    while (i < lines.length && !/^\s*$/.test(lines[i]) && !/^(#{1,4}\s|>|\|)/.test(lines[i]) && !/^\s*([-*·]|\d+\.)\s+/.test(lines[i])) { para.push(inline(lines[i])); i += 1 }
+    while (i < lines.length && !/^\s*$/.test(lines[i]) && !/^(#{1,4}\s|>|\|)/.test(lines[i]) && !/^\s*(?:`{3,}|~{3,})/.test(lines[i]) && !/^\s*(?:-{3,}|\*{3,}|_{3,})\s*$/.test(lines[i]) && !/^\s*([-*·]|\d+\.)\s+/.test(lines[i])) { para.push(inline(lines[i])); i += 1 }
     if (para.length) out.push(`<p>${para.join('<br>')}</p>`)
     else { out.push(`<p>${inline(line)}</p>`); i += 1 }
   }

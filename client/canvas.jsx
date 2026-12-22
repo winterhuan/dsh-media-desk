@@ -7,7 +7,7 @@ import { Icon, IconButton, Segmented } from './ui.jsx'
 import { MiniStamps } from './stamps.jsx'
 import { cardSize, scatterLayout } from './layout.js'
 import { relatedIdeas, relatedLayout } from './related.js'
-import { SPRING_SOFT, computeStreak, displayItem, hash, posterOf, reducedMotion, isIdea } from './util.js'
+import { SPRING_SOFT, computeStreak, displayItem, hash, noteParts, posterOf, reducedMotion, isIdea } from './util.js'
 
 function useCamera(stageRef, worldRef) {
   const cam = React.useRef({ x: 0, y: 0, s: 1, vx: 0, vy: 0, vs: 0, tx: 0, ty: 0, ts: 1, raf: 0 })
@@ -88,11 +88,16 @@ function Hero() {
     setText('')
     if (/^https?:\/\//i.test(value)) return captureUrl(value)
     // 记下的同时，把提到同一件事的旧灵感拉到眼前，并异步查找绑定 Wiki 的相关知识页
+    const parts = noteParts(value)
     const ids = relatedIdeas(roots, value)
-    setDesk({ related: ids.length ? { query: value, ids, newId: null } : null, wikiSuggestions: null })
-    const res = await dispatchOps([{ op: 'add_item', kind: 'note', title: value.split(/[。！？\n]|[.!?](?=\s|$)/)[0].slice(0, 60), body: value.length > 60 ? value : '' }], { label: t('记下灵感') })
+    setDesk({ related: ids.length ? { query: value, ids, newId: null } : null, newIdeaId: null, wikiSuggestions: null })
+    const res = await dispatchOps([{ op: 'add_item', kind: 'note', title: parts.title, body: parts.body }], { label: t('记下灵感') })
     const newId = res?.receipts?.[0]?.target ?? null
     if (newId) {
+      setDesk(s => ({
+        newIdeaId: newId,
+        ...(s.related?.query === value ? { related: { ...s.related, newId } } : {}),
+      }))
       searchWiki(value, { limit: 4 }).then(data => {
         if (data?.results?.length) setDesk({ wikiSuggestions: { workId: newId, query: value, items: data.results, attached: [] } })
       }).catch(() => {})
@@ -188,7 +193,14 @@ function originOf(event) {
   return { x: rect.left, y: rect.top, w: rect.width, h: rect.height }
 }
 
-function Scatter() {
+function matchesQuery(raw, query) {
+  if (!query) return true
+  const shown = displayItem(raw)
+  const hay = `${raw.title ?? ''} ${shown.title ?? ''} ${raw.body ?? ''} ${raw.source ?? ''} ${(raw.tags ?? []).join(' ')}`.toLowerCase()
+  return query.split(/\s+/).filter(Boolean).every(part => hay.includes(part))
+}
+
+function Scatter({ query = '' }) {
   const items = useDesk(s => s.state.items)
   const stageRef = React.useRef(null)
   const worldRef = React.useRef(null)
@@ -200,8 +212,9 @@ function Scatter() {
 
   const kind = useDesk(s => s.kindFilter)
   const related = useDesk(s => s.related)
+  const newIdeaId = useDesk(s => s.newIdeaId)
   const roots = React.useMemo(() => items.filter(isIdea), [items])
-  const shown = React.useMemo(() => roots.filter(i => kind === 'all' || displayItem(i).kind === kind), [roots, kind])
+  const shown = React.useMemo(() => roots.filter(i => (kind === 'all' || displayItem(i).kind === kind) && matchesQuery(i, query)), [roots, kind, query])
   const rootKey = roots.map(i => `${i.id}:${i.pos ? `${i.pos.x},${i.pos.y}` : ''}:${i.production?.cover?.src ?? ''}`).join('|')
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const layout = React.useMemo(() => scatterLayout(roots), [rootKey])
@@ -213,6 +226,7 @@ function Scatter() {
   }, [related, roots])
 
   const posOf = React.useCallback((item) => {
+    if (!item) return { x: 0, y: 0, r: 0, d: 0 }
     if (dragPos.current[item.id]) return dragPos.current[item.id]
     if (related) {
       // 相关的围在中间那句话四周，刚记下的那条放在正上方，不被底部工具条挡住
@@ -262,18 +276,17 @@ function Scatter() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
-  // 新记下的灵感可能落在屏幕外：相机带过去，让人看到它去了哪里
-  const known = React.useRef(null)
+  // 新记下的灵感：用服务端返回的 newId 精确聚焦，不再靠对比 roots 猜测新增项
   React.useEffect(() => {
-    const previous = known.current
-    known.current = new Set(roots.map(i => i.id))
-    if (!previous) return
-    const added = roots.find(i => !previous.has(i.id))
+    if (!newIdeaId) return
+    const added = roots.find(i => i.id === newIdeaId)
     if (!added) return
+    setDesk(s => (s.newIdeaId === newIdeaId ? { newIdeaId: null } : {}))
     if (related && !related.newId) {
       setDesk({ related: { ...related, newId: added.id } })
       return
     }
+    if (related?.newId === added.id) return
     const p = posOf(added)
     const size = cardSize(added)
     const { w, h } = stageBox()
@@ -287,7 +300,7 @@ function Scatter() {
     const dy = top < margin ? margin - top : bottom > h - margin ? h - margin - bottom : 0
     if (dx || dy) flyTo({ x: c.tx + dx, y: c.ty + dy, s: c.ts })
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [roots])
+  }, [newIdeaId, roots, related])
 
   React.useEffect(() => {
     const el = stageRef.current
@@ -320,7 +333,9 @@ function Scatter() {
     halt()
     if (cardEl) {
       const id = cardEl.dataset.node
-      const origin = posOf(items.find(i => i.id === id))
+      const target = items.find(i => i.id === id)
+      if (!target) return
+      const origin = posOf(target)
       const onMove = (e) => {
         const dx = (e.clientX - startX) / c.s
         const dy = (e.clientY - startY) / c.s
@@ -335,9 +350,20 @@ function Scatter() {
         cardEl.style.left = `${next.x}px`
         cardEl.style.top = `${next.y}px`
       }
-      const onUp = async () => {
+      const detach = () => {
         window.removeEventListener('pointermove', onMove)
         window.removeEventListener('pointerup', onUp)
+        window.removeEventListener('pointercancel', onCancel)
+      }
+      const onCancel = () => {
+        detach()
+        cardEl.classList.remove('is-dragging')
+        delete dragPos.current[id]
+        setTimeout(() => { suppressClick.current = false }, 0)
+        force()
+      }
+      const onUp = async () => {
+        detach()
         cardEl.classList.remove('is-dragging')
         if (!moved) return
         const next = dragPos.current[id]
@@ -348,6 +374,7 @@ function Scatter() {
       }
       window.addEventListener('pointermove', onMove)
       window.addEventListener('pointerup', onUp)
+      window.addEventListener('pointercancel', onCancel)
       return
     }
     const baseX = c.x
@@ -369,14 +396,23 @@ function Scatter() {
       lastT = now
       flyTo({ x: baseX + e.clientX - startX, y: baseY + e.clientY - startY, s: c.s }, { instant: true })
     }
-    const onUp = () => {
+    const detach = () => {
       window.removeEventListener('pointermove', onMove)
       window.removeEventListener('pointerup', onUp)
+      window.removeEventListener('pointercancel', onCancel)
+    }
+    const onCancel = () => {
+      detach()
+      stageRef.current?.classList.remove('is-panning')
+    }
+    const onUp = () => {
+      detach()
       stageRef.current?.classList.remove('is-panning')
       if (moved) flyTo({ x: c.x + vx * 180, y: c.y + vy * 180, s: c.s }, { stiffness: 42, damping: 13 })
     }
     window.addEventListener('pointermove', onMove)
     window.addEventListener('pointerup', onUp)
+    window.addEventListener('pointercancel', onCancel)
   }
 
   const zoomAt = React.useCallback((factor, cx, cy, instant = true) => {
@@ -453,13 +489,13 @@ function Scatter() {
 }
 
 /** 信息流：原来的瀑布流卡片，按时间从新到旧排。 */
-function Feed() {
+function Feed({ query = '' }) {
   const items = useDesk(s => s.state.items)
   const kind = useDesk(s => s.kindFilter)
   const related = useDesk(s => s.related)
   const rank = id => (related ? related.ids.indexOf(id) : -1)
   const sorted = React.useMemo(() => items
-    .filter(i => isIdea(i) && (kind === 'all' || displayItem(i).kind === kind))
+    .filter(i => isIdea(i) && (kind === 'all' || displayItem(i).kind === kind) && matchesQuery(i, query))
     .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))
     // 有相关的灵感时排在最前面，按相关程度
     .sort((a, b) => {
@@ -467,7 +503,7 @@ function Feed() {
       const rb = rank(b.id)
       return (ra < 0 ? 99 : ra) - (rb < 0 ? 99 : rb)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    }), [items, kind, related])
+    }), [items, kind, query, related])
   return (
     <div className="md-wall-scroll">
       <div className="md-feed-hero"><Hero /></div>
@@ -489,9 +525,10 @@ const KIND_OPTIONS = [{ value: 'all', label: '全部' }, { value: 'image', label
 export function HomeView() {
   const mode = useDesk(s => s.mode)
   const kind = useDesk(s => s.kindFilter)
+  const [search, setSearch] = React.useState('')
   return (
     <div className="md-home">
-      {mode === 'feed' ? <Feed /> : <Scatter />}
+      {mode === 'feed' ? <Feed query={search} /> : <Scatter query={search} />}
       <div className="md-dockbar" role="toolbar" aria-label={t('灵感视图')}>
         <Segmented
           label={t('展示方式')}
@@ -506,6 +543,10 @@ export function HomeView() {
           ))}
         </div>
         <span className="md-dockbar-sep" />
+        <label className="md-dock-search">
+          <Icon name="search" size={14} />
+          <input value={search} onChange={e => setSearch(e.target.value)} placeholder={t('搜索灵感')} aria-label={t('搜索灵感')} />
+        </label>
         <button type="button" className="md-round is-primary" aria-label={t('记下灵感')} title={t('记下灵感')} onClick={() => openCapture('text')}><Icon name="plus" size={18} /></button>
       </div>
     </div>

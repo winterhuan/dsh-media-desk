@@ -1,17 +1,19 @@
 // 内容管理：看板和表格是同一份数据的两种看法。
 import React from 'react'
 import { dispatchOps, openItem, setDesk, useDesk } from './desk.js'
-import { Empty, Icon, Segmented } from './ui.jsx'
+import { confirmAction, Empty, Icon, Segmented } from './ui.jsx'
 import { plural, t, useLang } from './i18n.js'
 import { KIND_LABEL, STATUSES, STATUS_LABEL, displayItem, fmtWhen, posterOf, relativeDay } from './util.js'
 
 function useContentItems() {
   const items = useDesk(s => s.state.items)
   const query = useDesk(s => s.query).trim().toLowerCase()
-  return React.useMemo(() => items.filter((item) => {
+  const language = useLang()
+  return React.useMemo(() => items.filter((raw) => {
     if (!query) return true
-    return [item.title, item.body, item.source, item.platform, item.platform && t(item.platform), ...(item.tags ?? [])].some(v => String(v ?? '').toLowerCase().includes(query))
-  }), [items, query])
+    const shown = displayItem(raw)
+    return [raw.title, shown.title, raw.production?.title, raw.body, raw.source, raw.platform, raw.platform && t(raw.platform), ...(raw.tags ?? [])].some(v => String(v ?? '').toLowerCase().includes(query))
+  }), [items, query, language])
 }
 
 function BoardCard({ item: raw }) {
@@ -96,47 +98,108 @@ const COLUMNS = [
 
 function Table({ items }) {
   const [sort, setSort] = React.useState({ key: 'createdAt', dir: -1 })
+  const [selected, setSelected] = React.useState(() => new Set())
+  const rows = React.useMemo(() => items.map(displayItem), [items])
+  const visibleIds = React.useMemo(() => new Set(rows.map(item => item.id)), [rows])
+  React.useEffect(() => {
+    setSelected(prev => {
+      const next = new Set([...prev].filter(id => visibleIds.has(id)))
+      return next.size === prev.size ? prev : next
+    })
+  }, [visibleIds])
+  const chosen = React.useMemo(() => [...selected].filter(id => visibleIds.has(id)), [selected, visibleIds])
   const sorted = React.useMemo(() => {
     const column = COLUMNS.find(c => c.key === sort.key)
-    return [...items].sort((a, b) => {
+    return [...rows].sort((a, b) => {
       const x = column.get(a)
       const y = column.get(b)
       return (x > y ? 1 : x < y ? -1 : 0) * sort.dir
     })
-  }, [items, sort])
+  }, [rows, sort])
+  const allSelected = sorted.length > 0 && sorted.every(item => selected.has(item.id))
+  const toggle = id => setSelected(prev => {
+    const next = new Set(prev)
+    if (next.has(id)) next.delete(id)
+    else next.add(id)
+    return next
+  })
+  const batchStatus = async (status) => {
+    if (!status || !chosen.length) return
+    await dispatchOps(chosen.map(id => ({ op: 'set_status', id, status })), { label: t('批量修改状态') })
+    setSelected(new Set())
+  }
+  const batchDelete = () => confirmAction({
+    title: t('批量删除'),
+    message: t('确定删除选中的 {n} 条内容？此操作不可撤销。', { n: chosen.length }),
+    onConfirm: async () => {
+      await dispatchOps(chosen.map(id => ({ op: 'delete_item', id })), { label: t('批量删除'), throwOnError: true })
+      setSelected(new Set())
+    },
+  })
   return (
-    <div className="md-table-wrap">
-      <table className="md-table">
-        <thead>
-          <tr>
-            {COLUMNS.map(column => (
-              <th key={column.key} aria-sort={sort.key === column.key ? (sort.dir > 0 ? 'ascending' : 'descending') : 'none'}>
-                <button type="button" onClick={() => setSort(s => ({ key: column.key, dir: s.key === column.key ? -s.dir : 1 }))}>
-                  {t(column.label)}
-                  {sort.key === column.key ? <Icon name={sort.dir > 0 ? 'send' : 'chevD'} size={11} /> : null}
-                </button>
+    <div className="md-table-area">
+      {chosen.length ? (
+        <div className="md-table-toolbar" role="toolbar" aria-label={t('批量操作')}>
+          <span className="md-muted">{t('已选 {n} 条', { n: chosen.length })}</span>
+          <select aria-label={t('批量修改状态')} value="" onChange={event => batchStatus(event.target.value)}>
+            <option value="">{t('修改状态')}</option>
+            {STATUSES.map(status => <option key={status} value={status}>{t(STATUS_LABEL[status])}</option>)}
+          </select>
+          <button type="button" className="md-btn is-small is-danger" onClick={batchDelete}>{t('批量删除')}</button>
+          <button type="button" className="md-btn is-small" onClick={() => setSelected(new Set())}>{t('取消选择')}</button>
+        </div>
+      ) : null}
+      <div className="md-table-wrap">
+        <table className="md-table">
+          <thead>
+            <tr>
+              <th className="md-table-check">
+                <input
+                  type="checkbox"
+                  aria-label={t('全选')}
+                  checked={allSelected}
+                  ref={(el) => { if (el) el.indeterminate = chosen.length > 0 && !allSelected }}
+                  onChange={() => setSelected(allSelected ? new Set() : new Set(sorted.map(item => item.id)))}
+                />
               </th>
-            ))}
-          </tr>
-        </thead>
-        <tbody>
-          {sorted.map((item) => {
-            const poster = posterOf(item)
-            return (
-              <tr key={item.id} onClick={() => openItem(item.id)} tabIndex={0} onKeyDown={(event) => { if (event.key === 'Enter') openItem(item.id) }}>
-                <td className="md-table-title">
-                  <span className="md-thumb">{poster ? <img src={poster} alt="" loading="lazy" /> : <span>{item.title.slice(0, 1)}</span>}</span>
-                  <span><strong>{item.title}</strong><small>{item.parentId ? `${t('分支')} · ` : ''}{t(KIND_LABEL[item.kind])}{item.source ? ` · ${item.source}` : ''}</small></span>
-                </td>
-                <td><span className={`md-status status-${item.status}`}>{t(STATUS_LABEL[item.status])}</span></td>
-                <td>{item.platform ? t(item.platform) : '—'}</td>
-                <td className="md-nowrap">{item.scheduledAt ? fmtWhen(item.scheduledAt) : '—'}</td>
-                <td className="md-nowrap">{relativeDay(item.createdAt)}</td>
-              </tr>
-            )
-          })}
-        </tbody>
-      </table>
+              {COLUMNS.map(column => (
+                <th key={column.key} aria-sort={sort.key === column.key ? (sort.dir > 0 ? 'ascending' : 'descending') : 'none'}>
+                  <button type="button" onClick={() => setSort(s => ({ key: column.key, dir: s.key === column.key ? -s.dir : 1 }))}>
+                    {t(column.label)}
+                    {sort.key === column.key ? <span className={`md-sort-icon ${sort.dir > 0 ? 'is-asc' : ''}`}><Icon name="chevD" size={11} /></span> : null}
+                  </button>
+                </th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {sorted.map((item) => {
+              const poster = posterOf(item)
+              return (
+                <tr key={item.id} className={selected.has(item.id) ? 'is-selected' : ''} onClick={() => openItem(item.id)} tabIndex={0} onKeyDown={(event) => { if (event.key === 'Enter') openItem(item.id) }}>
+                  <td className="md-table-check" onClick={event => event.stopPropagation()}>
+                    <input
+                      type="checkbox"
+                      aria-label={t('选择 {title}', { title: item.title })}
+                      checked={selected.has(item.id)}
+                      onChange={() => toggle(item.id)}
+                      onClick={event => event.stopPropagation()}
+                    />
+                  </td>
+                  <td className="md-table-title">
+                    <span className="md-thumb">{poster ? <img src={poster} alt="" loading="lazy" /> : <span>{item.title.slice(0, 1)}</span>}</span>
+                    <span><strong>{item.title}</strong><small>{item.parentId ? `${t('分支')} · ` : ''}{t(KIND_LABEL[item.kind])}{item.source ? ` · ${item.source}` : ''}</small></span>
+                  </td>
+                  <td><span className={`md-status status-${item.status}`}>{t(STATUS_LABEL[item.status])}</span></td>
+                  <td>{item.platform ? t(item.platform) : '—'}</td>
+                  <td className="md-nowrap">{item.scheduledAt ? fmtWhen(item.scheduledAt) : '—'}</td>
+                  <td className="md-nowrap">{relativeDay(item.createdAt)}</td>
+                </tr>
+              )
+            })}
+          </tbody>
+        </table>
+      </div>
     </div>
   )
 }

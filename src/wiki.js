@@ -238,7 +238,8 @@ async function readHeadUtf8(filePath, maxBytes = HEAD_PROBE_BYTES) {
 async function enrichPagesSignals(root, pages) {
   let contestedCount = 0
   let highConfidenceCount = 0
-  await Promise.all(pages.map(async page => {
+  let cursor = 0
+  const processPage = async page => {
     const head = await readHeadUtf8(join(root, page.path))
     if (!head) return
     const { metadata } = decodeFrontmatter(head)
@@ -250,7 +251,11 @@ async function enrichPagesSignals(root, pages) {
       contestedCount += 1
     }
     if (confidence === 'high') highConfidenceCount += 1
-  }))
+  }
+  const workers = Array.from({ length: Math.min(24, pages.length) }, async () => {
+    while (cursor < pages.length) await processPage(pages[cursor++])
+  })
+  await Promise.all(workers)
   return { contestedCount, highConfidenceCount }
 }
 
@@ -420,7 +425,9 @@ export async function readWikiOverview(wikiRoot, { recentLimit = 12 } = {}) {
     if (error.code !== 'ENOENT') throw error
   }
   const signals = await enrichPagesSignals(root, parsed.pages)
-  const recent = await parseRecentLog(root, Math.max(1, Math.min(30, recentLimit)))
+  const requestedRecent = Number(recentLimit)
+  const limit = Number.isFinite(requestedRecent) ? Math.max(0, Math.min(30, requestedRecent)) : 0
+  const recent = limit > 0 ? await parseRecentLog(root, limit) : []
   return { wikiRoot: root, available: true, ...parsed, ...signals, recent }
 }
 
@@ -448,6 +455,8 @@ export async function readWikiWritingSkills(wikiRoot) {
     try { text = await readFile(join(root, skillRel), 'utf8') } catch { continue }
     const { metadata, body } = decodeFrontmatter(text)
     const skillName = typeof metadata.name === 'string' && metadata.name.trim() ? metadata.name.trim() : slug
+    const normalizedSlug = skillName.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 64)
+    const idSlug = /^[a-z0-9][a-z0-9-]*$/.test(normalizedSlug) ? normalizedSlug : slug
     const description = typeof metadata.description === 'string' ? metadata.description.trim() : ''
     const title = headingTitle(body, skillName)
     let checkerScript = null
@@ -461,7 +470,7 @@ export async function readWikiWritingSkills(wikiRoot) {
       if ((await stat(join(root, listRel))).isFile()) checklistPath = listRel
     } catch {}
     skills.push({
-      id: `skill:${skillName}`,
+      id: `skill:${idSlug}`,
       skillName,
       name: skillName,
       title,
@@ -478,6 +487,21 @@ export async function readWikiWritingSkills(wikiRoot) {
     return a.skillName.localeCompare(b.skillName)
   })
   return skills
+}
+
+/**
+ * Resolve a persisted `skill:*` style identifier against discovered Wiki writing skills,
+ * accepting both normalized slug IDs and legacy `skill:<skillName>` values.
+ * @param {object[]} skills - Writing skills returned by `readWikiWritingSkills`.
+ * @param {string|null|undefined} styleId - Persisted `activeStyleId` or per-work `styleId`.
+ * @returns {object|null} The matching skill descriptor, or null when absent.
+ */
+export function findWikiWritingSkill(skills, styleId) {
+  if (!Array.isArray(skills) || typeof styleId !== 'string' || !styleId.startsWith('skill:')) return null
+  const exact = skills.find(row => row?.id === styleId)
+  if (exact) return exact
+  const raw = styleId.slice('skill:'.length)
+  return skills.find(row => row?.skillName === raw || row?.name === raw) ?? null
 }
 
 function queryTokens(query) {
@@ -638,6 +662,10 @@ function encodeRelativeMdPath(relFromNotes) {
   return `<../${clean}>`
 }
 
+function escapeMarkdownLinkUrl(url) {
+  return String(url).replace(/[\r\n]+/g, '').replace(/\(/g, '%28').replace(/\)/g, '%29').replace(/\s+/g, '%20')
+}
+
 /**
  * Idempotently embed or refresh accepted visuals and Wiki backlinks inside a work Markdown body.
  * User-written prose outside the managed markers is preserved untouched.
@@ -671,7 +699,7 @@ export function composeWikiArtifactBody(body, { sources = [], media = [] } = {})
       const label = escapeWikilinkLabel(row.title || row.label || basename(target))
       const wikilink = label && label !== target ? `[[${target}|${label}]]` : `[[${target}]]`
       const details = [row.date, row.limitations].filter(Boolean).join(' · ')
-      const external = typeof row.url === 'string' && /^https?:\/\//.test(row.url) ? ` · [原链接](${row.url})` : ''
+      const external = typeof row.url === 'string' && /^https?:\/\//.test(row.url) ? ` · [原链接](${escapeMarkdownLinkUrl(row.url)})` : ''
       blocks.push(`- ${wikilink}${details ? ` — ${details}` : ''}${external}`)
     }
   }
@@ -681,7 +709,9 @@ export function composeWikiArtifactBody(body, { sources = [], media = [] } = {})
   const endIdx = startIdx >= 0 ? raw.indexOf(BUNDLE_END, startIdx + BUNDLE_START.length) : -1
   if (!blocks.length) {
     if (startIdx >= 0 && endIdx > startIdx) {
-      const cleaned = (raw.slice(0, startIdx).trimEnd() + '\n\n' + raw.slice(endIdx + BUNDLE_END.length).trimStart()).trim()
+      const before = raw.slice(0, startIdx).replace(/(?:^|(?:\r?\n){2})---(?:\r?\n){1,2}$/, '').trimEnd()
+      const after = raw.slice(endIdx + BUNDLE_END.length).trimStart()
+      const cleaned = [before, after].filter(Boolean).join('\n\n').trim()
       return { body: cleaned, mediaCount: 0, wikiLinkCount: 0 }
     }
     return { body: raw, mediaCount: 0, wikiLinkCount: 0 }
@@ -740,8 +770,9 @@ export function buildBlogPublicationEntry(work, mediaReferences = {}) {
     throw Object.assign(new Error('Work has no registered Notes file yet'), { status: 409 })
   }
   const source = `notes/${work.content.relativePath.replaceAll('\\', '/').replace(/^\/+/, '')}`
-  const coverId = work.production?.cover?.mediaId
-  const coverRel = coverId ? mediaReferences?.[coverId]?.relativePath : null
+  const cover = work.production?.cover
+  const coverId = cover?.media?.id ?? cover?.mediaId
+  const coverRel = (coverId && mediaReferences?.[coverId]?.relativePath) || cover?.media?.relativePath || null
   const tags = Array.isArray(work.tags) && work.tags.length ? work.tags.slice(0, 6) : ['随笔']
   const description = summarizeBody(work.body) || String(work.title || '').trim()
   const entry = {
@@ -752,10 +783,19 @@ export function buildBlogPublicationEntry(work, mediaReferences = {}) {
     description,
   }
   const warnings = []
-  const nonSpaceLen = stripManagedBundle(work.body).replace(/\s+/g, '').length
+  const rawBody = String(work.body ?? '')
+  const nonSpaceLen = stripManagedBundle(rawBody).replace(/\s+/g, '').length
   if (nonSpaceLen < 200) warnings.push('正文不足 200 个非空白字符，博客同步器会拒绝导出')
   if (!['ready', 'published'].includes(work.status)) warnings.push(`当前作品状态为「${work.status}」，建议审阅定稿后再加入博客选稿清单`)
   if (!/^[a-z0-9-]+$/.test(entry.slug) || entry.slug.startsWith('post-')) warnings.push('已生成临时英文 slug，建议替换为更具可读性的稳定英文 slug')
+  if (typeof work.id === 'string' && work.id.startsWith('seed_')) warnings.push('当前作品仍是示例数据，请复制为自己的作品后再发布')
+  if (/\[\[[^\]]+\]\]/.test(rawBody)) warnings.push('正文包含 Obsidian [[wikilinks]]，博客同步前请转换为标准 Markdown 链接')
+  const registeredMedia = new Set(Object.values(mediaReferences ?? {}).map(row => String(row?.relativePath ?? '').replaceAll('\\', '/').replace(/^\/+/, '')))
+  const inlineImages = [...rawBody.matchAll(/!\[[^\]]*\]\((?:<([^>]+)>|([^)\s]+))[^)]*\)/g)]
+  if (inlineImages.some(match => {
+    const src = (match[1] ?? match[2] ?? '').replaceAll('\\', '/').replace(/^\.\.\//, '')
+    return !registeredMedia.has(src.replace(/^notes\//, ''))
+  })) warnings.push('正文包含未登记指纹的内联图片，博客同步前请改用媒体资源')
   return { entry, json: JSON.stringify(entry, null, 2), warnings }
 }
 
@@ -863,6 +903,7 @@ export async function readWikiReviewsAndCoverage(wikiRoot, items = []) {
   const root = resolve(wikiRoot)
   const realWorks = items.filter(item => item && !item.sample && !item.parentId)
   const reviewByPath = new Map(realWorks.filter(work => work.reviewPath).map(work => [reviewPath(work.reviewPath), work]))
+  const workById = new Map(realWorks.map(work => [work.id, work]))
   const reviews = []
   let directory, entries = []
   try {
@@ -877,7 +918,7 @@ export async function readWikiReviewsAndCoverage(wikiRoot, items = []) {
     const path = 'notes/reviews/' + entry.name
     try {
       const { title, body, updatedAt } = await readReview(directory, entry.name, true)
-      const linked = reviewByPath.get(path)
+      const linked = reviewByPath.get(path) ?? workById.get(entry.name.slice(0, -3))
       reviews.push({ path, title, updatedAt, excerpt: summarizeMarkdownExcerpt(body), workId: linked?.id ?? null, workTitle: linked?.title ?? null })
     } catch (error) {
       // A removed, invalid or unreadable report must not hide the remaining archive.
@@ -904,7 +945,20 @@ export async function readWikiReviewsAndCoverage(wikiRoot, items = []) {
   const pageMap = new Map(overview.pages.map(page => [page.path, page]))
   const coveredPagePaths = new Set()
   const topics = overview.topics.map(topic => {
-    const topicPages = overview.pages.filter(page => page.topic === topic.name)
+    const topicPages = []
+    const seenTopicPages = new Set()
+    for (const link of topic.pages ?? []) {
+      const path = typeof link === 'string' ? link : link?.path
+      if (!path || seenTopicPages.has(path)) continue
+      seenTopicPages.add(path)
+      topicPages.push(pageMap.get(path) ?? { path, title: link?.label || basename(path, '.md'), topic: topic.name })
+    }
+    for (const page of overview.pages) {
+      if (!seenTopicPages.has(page.path) && page.topic === topic.name) {
+        seenTopicPages.add(page.path)
+        topicPages.push(page)
+      }
+    }
     let coveredPageCount = 0
     let contestedCount = 0
     const workMap = new Map()
@@ -913,7 +967,7 @@ export async function readWikiReviewsAndCoverage(wikiRoot, items = []) {
       const matched = worksByPage.get(page.path)
       if (matched?.length) {
         coveredPageCount += 1
-        coveredPagePaths.add(page.path)
+        if (pageMap.has(page.path)) coveredPagePaths.add(page.path)
         for (const work of matched) workMap.set(work.id, work)
       }
     }

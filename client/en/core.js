@@ -22,11 +22,15 @@ export const CORE = {
   '新版本 {version} 已发布，点击查看更新说明': 'Update {version} is available — click for release notes',
   '有新版本 ↑ v{version}': 'v{version} is available',
   '工作台加载失败：{error}': 'Couldn’t load Media Desk: {error}',
+  '这里出了点问题：{error}': 'Something went wrong here: {error}',
+  '同步中断，显示的是上次数据': 'Sync paused — showing last loaded data',
   '重试': 'Retry',
   '正在铺开灵感…': 'Loading your ideas…',
+  '这条灵感还没有成稿': 'This idea hasn’t been drafted yet',
 
   // 示例数据
   '现在看到的内容都是示例，可以一键清空': 'You’re looking at sample data. Clear it whenever you’re ready.',
+  '会移除所有示例灵感、风格、规则与反馈数据，你自己的内容不会受影响。': 'Removes all sample ideas, styles, rules and feedback records. Your own content stays untouched.',
   '清空示例数据': 'Clear sample data',
   '清空': 'Clear',
   '示例数据 · 清空': 'Clear sample data',
@@ -34,6 +38,7 @@ export const CORE = {
   // 记灵感
   '记下一个灵感': 'New idea',
   '记下灵感': 'Add idea',
+  '搜索灵感': 'Search ideas',
   '找到 {n} 条相关的灵感，放在了旁边': 'Pulled {n} related idea{s} in close',
   '放回去': 'Put back',
   '笔记': 'Note',

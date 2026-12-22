@@ -20,7 +20,7 @@ export function useDayMap() {
   }, [items])
 }
 
-function coverOf(list) {
+export function coverOf(list) {
   // 优先用当天带图的内容做邮票
   return list.find(item => posterOf(item)) ?? list[0]
 }

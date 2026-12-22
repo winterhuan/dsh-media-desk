@@ -52,7 +52,10 @@ export class NativeSessions {
   async reload() {
     let saved
     try { saved = JSON.parse(await readFile(this.file, 'utf8')) } catch (error) {
-      if (error.code === 'ENOENT') return
+      if (error.code === 'ENOENT') {
+        this.associations = []
+        return
+      }
       throw failure('association/unreadable', tr('会话关联文件无法读取：{path}', { path: this.file }), 503)
     }
     if (saved.version !== 1 || !Array.isArray(saved.associations) || saved.associations.some(row =>
@@ -175,6 +178,7 @@ export class NativeSessions {
     } catch (error) {
       pending.status = 'pending'
       if (typeof error.details?.sessionId === 'string') pending.sessionId = error.details.sessionId
+      if (!pending.sessionId) pending.active = false
       pending.error = { code: error.code ?? 'native/create-failed', message: error.message }
       await this.save()
       throw failure(error.code ?? 'native/create-failed', error.message, error.status ?? 503)
@@ -221,7 +225,16 @@ export class NativeSessions {
   async restore(saved) {
     if (saved.dshHome !== this.home) throw failure('association/wrong-home', tr('此会话属于另一个 DSH home，请恢复原来的运行环境'))
     if (saved.status !== 'bound') throw this.pendingError(saved)
-    await wikiDirectory(saved.wikiRoot)
+    const wikiRoot = await wikiDirectory(saved.wikiRoot)
+    let notesRoot
+    try {
+      notesRoot = await realpath(join(wikiRoot, 'notes'))
+    } catch {
+      throw failure('association/notes-mismatch', tr('作品文件与 Wiki 位置不一致，请修复作品关联'))
+    }
+    if (!this.store.notes.roots.has(notesRoot) || (saved.notesRoot !== undefined && saved.notesRoot !== notesRoot)) {
+      throw failure('association/notes-mismatch', tr('作品文件与 Wiki 位置不一致，请修复作品关联'))
+    }
     await this.preset()
     const resolved = await this.service('sessionController').resolveAgent(saved.sessionId)
     if (resolved.error) throw failure(resolved.error.code, resolved.error.message, 503)

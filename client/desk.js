@@ -6,11 +6,46 @@ import { lang, plural, setLanguagePreference, t } from './i18n.js'
 const BASE = 'media-desk/'
 
 let snapshot = {
-  state: null, wikiSkills: [], reviewStamp: null, error: null,
-  view: 'home', mode: 'scatter', focusId: null, sheetOrigin: null, dockOpen: true, studioDock: false, chatQuote: null, query: '', kindFilter: 'all', related: null,
+  state: null, wikiSkills: [], reviewStamp: null, error: null, syncError: null,
+  view: 'home', mode: 'scatter', focusId: null, sheetOrigin: null, dockOpen: true, studioDock: false, chatQuote: null, query: '', kindFilter: 'all', related: null, newIdeaId: null,
   live: {}, settings: null, settingsOpen: false, notesRecovery: false, wikiPicker: null, wikiPromote: null, wikiSuggestions: null, toast: null, capture: null, dialog: null,
 }
 const listeners = new Set()
+
+let syncSeq = 0
+let appliedSeq = 0
+let activeMutations = 0
+let stateEtag = null
+
+function nextSync() {
+  syncSeq += 1
+  return syncSeq
+}
+
+function applyRemoteState(data, seq = nextSync(), { preserveEtag = false } = {}) {
+  if (seq < appliedSeq) return false
+  appliedSeq = seq
+  if (!preserveEtag) stateEtag = null
+  setDesk({
+    state: data.state,
+    ...(data.wikiSkills !== undefined ? { wikiSkills: data.wikiSkills ?? [] } : {}),
+    ...(data.reviewStamp !== undefined ? { reviewStamp: data.reviewStamp } : {}),
+    syncError: null,
+  })
+  return true
+}
+
+async function runStateMutation(fn) {
+  const seq = nextSync()
+  activeMutations += 1
+  try {
+    const data = await fn()
+    if (data?.state) applyRemoteState(data, seq)
+    return data
+  } finally {
+    activeMutations = Math.max(0, activeMutations - 1)
+  }
+}
 
 export function getDesk() {
   return snapshot
@@ -39,6 +74,17 @@ async function request(path, body) {
   return data
 }
 
+async function fetchState({ conditional = true } = {}) {
+  const headers = { 'x-media-desk-lang': lang() }
+  if (conditional && stateEtag) headers['if-none-match'] = stateEtag
+  const res = await fetch(BASE + 'state', { headers })
+  if (res.status === 304) return { notModified: true }
+  const data = await res.json().catch(() => ({}))
+  if (!res.ok) throw Object.assign(new Error(data.error || t('请求失败（{status}）', { status: res.status })), { status: res.status, code: data.code })
+  const etag = res.headers?.get?.('etag') || null
+  return { data, etag }
+}
+
 let toastTimer = null
 export function toast(text, { error = false } = {}) {
   clearTimeout(toastTimer)
@@ -55,8 +101,16 @@ export async function loadDesk() {
     // 先读设置拿到语言偏好，示例数据按这个语言返回
     const settings = await request('settings')
     setLanguagePreference(settings.language)
-    const data = await request('state')
-    setDesk({ settings, state: data.state, wikiSkills: data.wikiSkills ?? [], reviewStamp: data.reviewStamp, error: null })
+    setDesk({ settings })
+    stateEtag = null
+    const seq = nextSync()
+    const result = await fetchState({ conditional: false })
+    if (!result.notModified) {
+      if (applyRemoteState(result.data, seq, { preserveEtag: true })) {
+        stateEtag = result.etag
+        setDesk({ error: null })
+      }
+    }
   } catch (err) {
     setDesk({ error: err.message })
   }
@@ -87,13 +141,19 @@ export async function newNativeConversation(workId) {
 }
 
 export async function dispatchOps(ops, { label = t('操作'), undoable = true, silent = false, expectedContent, atomic, throwOnError = false } = {}) {
+  const seq = nextSync()
+  activeMutations += 1
   try {
     const versions = expectedContent ?? Object.fromEntries(ops.flatMap(op => {
       const content = snapshot.state?.items.find(item => item.id === op.id)?.content
       return content ? [[op.id, { revision: content.revision, sha256: content.sha256 }]] : []
     }))
     const data = await request('ops', { ops, label, undoable, atomic, expectedContent: versions })
-    setDesk({ state: data.state })
+    if (seq >= appliedSeq) {
+      appliedSeq = seq
+      stateEtag = null
+      setDesk({ state: data.state, syncError: null })
+    }
     if (data.errors?.length && throwOnError) throw new Error(data.errors[0])
     if (data.errors?.length) toast(data.errors[0], { error: true })
     else if (!silent && data.receipts?.[0]) toast(data.receipts[0].text)
@@ -102,20 +162,20 @@ export async function dispatchOps(ops, { label = t('操作'), undoable = true, s
     if (throwOnError) throw err
     report(err)
     return null
+  } finally {
+    activeMutations = Math.max(0, activeMutations - 1)
   }
 }
 
 /** Register an explicitly selected existing Markdown file; validation failures stay with the form. */
 export async function registerWorkFile(id, language, relativePath) {
-  const data = await request('notes/register', { id, language, relativePath })
-  setDesk({ state: data.state })
+  await runStateMutation(() => request('notes/register', { id, language, relativePath }))
   toast(t('作品文件已登记'))
 }
 
 /** Relink a registered work without copying or rebuilding its primary text. */
 export async function relinkWorkFile(id, relativePath) {
-  const data = await request('notes/relink', { id, relativePath })
-  setDesk({ state: data.state })
+  await runStateMutation(() => request('notes/relink', { id, relativePath }))
   toast(t('作品文件已重新关联'))
 }
 
@@ -133,17 +193,13 @@ export async function notesMigrationBackups() { return (await request('notes/mig
  */
 export function readSavedNotesVersion(version) { return request('notes/version', version) }
 
-function installNotesState(data) {
-  setDesk({ state: data.state })
-}
-
 /**
  * Retry existing files without starting generation.
  * @param {string} id - Retained save identity.
  * @returns {Promise<void>} Resolves after the durable receipt and state return.
  */
 export async function retryNotesSave(id) {
-  installNotesState(await request('notes/retry', { id }))
+  await runStateMutation(() => request('notes/retry', { id }))
   toast(t('已保存保留的候选'))
 }
 
@@ -153,13 +209,13 @@ export async function retryNotesSave(id) {
  * @returns {Promise<void>} Resolves after the selection is accepted.
  */
 export async function resolveNotesVersion(version) {
-  installNotesState(await request('notes/resolve', version))
+  await runStateMutation(() => request('notes/resolve', version))
   toast(t('正文版本已选择，其他版本仍保留'))
 }
 
 /** @returns {Promise<void>} Verified backup and legacy work/language migration complete. */
 export async function migrateLegacyNotes() {
-  installNotesState(await request('notes/migrate', {}))
+  await runStateMutation(() => request('notes/migrate', {}))
   toast(t('旧作品和各语言版本已迁移到 Notes'))
 }
 
@@ -171,7 +227,7 @@ export async function migrateLegacyNotes() {
  * @returns {Promise<void>} Resolves after the new selection and monotonic version return.
  */
 export async function selectWorkLanguage(id, language, expectedContent) {
-  installNotesState(await request('notes/language', { id, language, expectedContent }))
+  await runStateMutation(() => request('notes/language', { id, language, expectedContent }))
   toast(t('作品语言已切换'))
 }
 
@@ -185,11 +241,19 @@ export function closeItem() {
 
 /** 一键成稿。任务在 Host 里跑，这里只负责启动和看进度。 */
 export async function runProduce(id, { format, withImages } = {}) {
+  const seq = nextSync()
+  activeMutations += 1
   try {
     const data = await request('produce', { id, format, withImages })
-    setDesk({ state: data.state })
+    if (seq >= appliedSeq) {
+      appliedSeq = seq
+      stateEtag = null
+      setDesk({ state: data.state, syncError: null })
+    }
   } catch (err) {
     report(err)
+  } finally {
+    activeMutations = Math.max(0, activeMutations - 1)
   }
 }
 
@@ -202,15 +266,24 @@ export async function cancelProduce(id) {
 }
 
 export async function regenAsset(id, target) {
+  const seq = nextSync()
+  activeMutations += 1
   try {
     const data = await request('produce/regen', { id, target })
-    setDesk({ state: data.state })
+    if (seq >= appliedSeq) {
+      appliedSeq = seq
+      stateEtag = null
+      setDesk({ state: data.state, syncError: null })
+    }
   } catch (err) {
     report(err)
+  } finally {
+    activeMutations = Math.max(0, activeMutations - 1)
   }
 }
 
 function mergeWork(id, item) {
+  stateEtag = null
   setDesk(s => ({ state: { ...s.state, items: item ? s.state.items.map(current => {
     if (current.id !== id || (current.content?.revision ?? 0) > (item.content?.revision ?? 0)) return current
     return item
@@ -248,6 +321,7 @@ export function watchProduction(id) {
 export async function saveSettings(payload) {
   try {
     const settings = await request('settings', payload)
+    stateEtag = null
     setLanguagePreference(settings.language)
     setDesk({ settings })
     toast(t('设置已保存'))
@@ -277,20 +351,33 @@ export async function readWorkSource(id, index, review = false) {
 
 export async function manuscriptVersion(id, version, restore = false) {
   const item = snapshot.state.items.find(row => row.id === id)
-  const data = await request('notes/manuscript', { id, version, restore, expectedContent: item.content })
-  if (data.state) setDesk({ state: data.state })
-  return data
+  return runStateMutation(() => request('notes/manuscript', { id, version, restore, expectedContent: item.content }))
 }
 
 export async function saveProduced(id) {
   try {
-    const production = snapshot.state.items.find(row => row.id === id)?.production
-    // 视频封面在浏览器里合成，一起存进文件夹
-    const videoCover = await coverDataUrl({ src: production.cover?.src, text: production.coverText || production.title }).catch(() => undefined)
     const item = snapshot.state.items.find(row => row.id === id)
-    const data = await request('produce/save', { id, videoCover, expectedContent: item.content ? { [id]: item.content } : {}, coverSrc: production.cover?.src, coverText: production.coverText || production.title })
-    setDesk({ state: data.state })
-    toast(t('已保存到 {path}', { path: data.path }))
+    const production = item?.production
+    if (!item || !production) {
+      report(new Error(t('这条灵感还没有成稿')))
+      return
+    }
+    const coverText = production.coverText || item.title || production.title || ''
+    // 视频封面在浏览器里合成，一起存进文件夹
+    const videoCover = await coverDataUrl({ src: production.cover?.src, text: coverText }).catch(() => undefined)
+    const seq = nextSync()
+    activeMutations += 1
+    try {
+      const data = await request('produce/save', { id, videoCover, expectedContent: item.content ? { [id]: item.content } : {}, coverSrc: production.cover?.src, coverText })
+      if (seq >= appliedSeq) {
+        appliedSeq = seq
+        stateEtag = null
+        setDesk({ state: data.state, syncError: null })
+      }
+      toast(t('已保存到 {path}', { path: data.path }))
+    } finally {
+      activeMutations = Math.max(0, activeMutations - 1)
+    }
   } catch (err) {
     report(err)
   }
@@ -306,8 +393,7 @@ export async function revealSaved(id) {
 
 export async function captureUrl(url, extra = {}) {
   try {
-    const data = await request('capture-url', { url, ...extra })
-    installNotesState(data)
+    const data = await runStateMutation(() => request('capture-url', { url, ...extra }))
     setDesk({ focusId: data.id, studioDock: true })
     toast(t(data.existing ? '链接已登记，已打开原作品' : '灵感已保存，摄取结果请查看作品助手'))
     return data.id
@@ -333,8 +419,7 @@ export function previewWikiPage(path) {
 
 export async function createWorkFromWiki({ title = '', body = '', paths = [], tags } = {}) {
   try {
-    const data = await request('wiki/work', { title, body, paths, tags })
-    installNotesState(data)
+    const data = await runStateMutation(() => request('wiki/work', { title, body, paths, tags }))
     setDesk({ focusId: data.id, studioDock: true, wikiSuggestions: null })
     toast(t(data.sourcesCount ? '已从 Wiki 创建选题并关联 {n} 个来源' : '已创建选题', { n: data.sourcesCount }))
     return data.id
@@ -348,8 +433,7 @@ export async function attachWikiToWork(workId, paths) {
   try {
     const item = snapshot.state?.items.find(row => row.id === workId)
     const expectedContent = item?.content ? { [workId]: { revision: item.content.revision, sha256: item.content.sha256 } } : {}
-    const data = await request('wiki/attach', { id: workId, paths, expectedContent })
-    installNotesState(data)
+    const data = await runStateMutation(() => request('wiki/attach', { id: workId, paths, expectedContent }))
     toast(t(data.added ? '已关联 {n} 个 Wiki 来源' : '所选 Wiki 页面已关联', { n: data.added }))
     return true
   } catch (err) {
@@ -362,8 +446,7 @@ export async function bundleWikiArtifact(workId) {
   try {
     const item = snapshot.state?.items.find(row => row.id === workId)
     const expectedContent = item?.content ? { [workId]: { revision: item.content.revision, sha256: item.content.sha256 } } : {}
-    const data = await request('wiki/bundle', { id: workId, expectedContent })
-    installNotesState(data)
+    const data = await runStateMutation(() => request('wiki/bundle', { id: workId, expectedContent }))
     toast(t('已写入 {media} 张配图与 {links} 条 Wiki 关联', { media: data.mediaCount ?? 0, links: data.wikiLinkCount ?? 0 }))
     return data
   } catch (err) {
@@ -376,8 +459,7 @@ export async function promoteWorkToWiki(workId, { mode = 'synthesis', note = '' 
   try {
     const item = snapshot.state?.items.find(row => row.id === workId)
     const expectedContent = item?.content ? { [workId]: { revision: item.content.revision, sha256: item.content.sha256 } } : {}
-    const data = await request('wiki/promote', { id: workId, mode, note, expectedContent })
-    installNotesState(data)
+    const data = await runStateMutation(() => request('wiki/promote', { id: workId, mode, note, expectedContent }))
     setDesk({ studioDock: true })
     toast(t('已发送沉淀任务给作品助手，请核对拟写入的 Wiki 页面'))
     return data
@@ -395,8 +477,7 @@ export async function draftOutlineFromWiki(workId, format = 'article') {
   try {
     const item = snapshot.state?.items.find(row => row.id === workId)
     const expectedContent = item?.content ? { [workId]: { revision: item.content.revision, sha256: item.content.sha256 } } : {}
-    const data = await request('wiki/outline', { id: workId, format, expectedContent })
-    installNotesState(data)
+    const data = await runStateMutation(() => request('wiki/outline', { id: workId, format, expectedContent }))
     setDesk({ studioDock: true })
     toast(t('已发送拟纲请求给作品助手，请确认角度与提纲后再成稿'))
     return data
@@ -428,8 +509,7 @@ export async function captureFiles(files) {
 
 export async function extractStyle(payload) {
   try {
-    const data = await request('style/extract', payload)
-    installNotesState(data)
+    await runStateMutation(() => request('style/extract', payload))
     setDesk({ dockOpen: true })
     return true
   } catch (err) {
@@ -440,8 +520,7 @@ export async function extractStyle(payload) {
 
 export async function learnSkills({ workId, scope, feedback, expectedContent, throwOnError = false } = {}) {
   try {
-    const data = await request('skills/learn', { workId, scope, feedback, expectedContent })
-    installNotesState(data)
+    await runStateMutation(() => request('skills/learn', { workId, scope, feedback, expectedContent }))
     setDesk({ dockOpen: true, ...(workId ? { focusId: null, view: 'insights' } : {}) })
     toast(t(scope === 'periodic' ? '已发起阶段复盘，助手将在右侧整理报告与建议' : '已开始复盘，完成后可查看报告与规则提案'))
   } catch (err) {
@@ -465,8 +544,8 @@ export async function readWikiReviewFile(path) {
  * @returns {Promise<void>} Resolves on dispatch. The form displays any rejection and retains the input.
  */
 export async function ingestFeedbackText({ text, workId }) {
-  const data = await request('wiki/ingest-feedback', { text, workId })
-  setDesk({ state: data.state, dockOpen: true })
+  await runStateMutation(() => request('wiki/ingest-feedback', { text, workId }))
+  setDesk({ dockOpen: true })
   toast(t('已交给助手解析并录入反馈'))
 }
 
@@ -477,8 +556,8 @@ export async function ingestFeedbackText({ text, workId }) {
  */
 export async function actOnReview({ path, updatedAt }, action, { onStale } = {}) {
   try {
-    const data = await request('wiki/review-action', { path, updatedAt, action })
-    setDesk({ state: data.state, dockOpen: true })
+    await runStateMutation(() => request('wiki/review-action', { path, updatedAt, action }))
+    setDesk({ dockOpen: true })
     toast(t(action === 'wiki' ? '助手将列出 Wiki 更新建议，等你确认后再写入' : '已请助手根据复盘创建选题并关联来源'))
   } catch (err) {
     if (err.status === 409) onStale?.()
@@ -488,31 +567,83 @@ export async function actOnReview({ path, updatedAt }, action, { onStale } = {})
 
 export async function exportSkills() {
   try {
-    const data = await request('skills/export', {})
-    setDesk({ state: data.state })
+    const data = await runStateMutation(() => request('skills/export', {}))
     toast(t(plural(data.rules, '已导出 Skill：{name}（1 条规则）', '已导出 Skill：{name}（{n} 条规则）'), { name: data.name, n: data.rules }))
   } catch (err) {
     report(err)
   }
 }
 
-/** Poll accepted Host data while the workbench is visible, including asynchronous global edits. */
-export function watchDesk() {
+let deskWatchers = 0
+let stopDeskPolling = null
+
+function startDeskPolling() {
   let stopped = false
-  const poll = async () => {
-    while (!stopped) {
-      try {
-        const data = await request('state')
-        if (!stopped) setDesk({ state: data.state, reviewStamp: data.reviewStamp, error: null })
-      } catch (error) { if (!stopped) setDesk({ error: error.message }) }
-      await new Promise(resolve => setTimeout(resolve, 1500))
+  let timer = null
+  const schedule = (ms) => {
+    if (stopped) return
+    clearTimeout(timer)
+    timer = setTimeout(tick, ms)
+  }
+  const tick = async () => {
+    if (stopped) return
+    if (typeof document !== 'undefined' && document.visibilityState !== 'visible') { schedule(1500); return }
+    if (activeMutations > 0) { schedule(400); return }
+    const seq = nextSync()
+    try {
+      const result = await fetchState()
+      if (stopped) return
+      if (result.notModified) {
+        if (seq === syncSeq && seq >= appliedSeq && activeMutations === 0) setDesk({ syncError: null })
+      } else if (seq === syncSeq && seq >= appliedSeq && activeMutations === 0) {
+        appliedSeq = seq
+        stateEtag = result.etag
+        setDesk({
+          state: result.data.state,
+          wikiSkills: result.data.wikiSkills ?? [],
+          reviewStamp: result.data.reviewStamp,
+          error: null,
+          syncError: null,
+        })
+      }
+    } catch (error) {
+      if (!stopped) setDesk({ syncError: error?.message || String(error) })
+    }
+    schedule(1500)
+  }
+  const onVisibility = () => {
+    if (stopped) return
+    if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+      clearTimeout(timer)
+      tick()
     }
   }
-  poll()
-  return () => { stopped = true }
+  if (typeof document !== 'undefined') document.addEventListener('visibilitychange', onVisibility)
+  tick()
+  return () => {
+    stopped = true
+    clearTimeout(timer)
+    if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', onVisibility)
+  }
+}
+
+/** Poll accepted Host data while the workbench is visible, including asynchronous global edits. */
+export function watchDesk() {
+  deskWatchers += 1
+  if (deskWatchers === 1) stopDeskPolling = startDeskPolling()
+  let released = false
+  return () => {
+    if (released) return
+    released = true
+    deskWatchers = Math.max(0, deskWatchers - 1)
+    if (deskWatchers === 0) {
+      stopDeskPolling?.()
+      stopDeskPolling = null
+    }
+  }
 }
 
 /** @returns {Promise<void>} Retained native or image save accepted without another generation request. */
 export async function retryCreativeSave(kind, id) {
-  installNotesState(await request(kind === 'media' ? 'media/retry' : 'native/retry', { id }))
+  await runStateMutation(() => request(kind === 'media' ? 'media/retry' : 'native/retry', { id }))
 }

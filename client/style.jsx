@@ -3,7 +3,7 @@ import React from 'react'
 import { RuleEvidence } from './rules.jsx'
 import { dispatchOps, exportSkills, extractStyle, learnSkills, loadDesk, setDesk, useDesk } from './desk.js'
 import { lang, t, useLang } from './i18n.js'
-import { Dialog, Icon, IconButton } from './ui.jsx'
+import { confirmAction, Dialog, Icon, IconButton } from './ui.jsx'
 import { STYLE_CATEGORIES, hash, styleIcon } from './util.js'
 
 function AddStyleDialog({ initialTab, onClose }) {
@@ -73,7 +73,11 @@ function editStyle(style) {
         const list = value => String(value ?? '').split(/[、,，]/).map(v => v.trim()).filter(Boolean)
         dispatchOps([{ op: 'update_style', id: style.id, name: values.name, icon: values.icon ?? '', summary: values.summary ?? '', tone: values.tone ?? '', sentences: values.sentences ?? '', opening: values.opening ?? '', structure: values.structure ?? '', words: list(values.words), avoid: list(values.avoid) }], { label: t('修改风格') })
       },
-      onDelete: style.preset ? undefined : () => dispatchOps([{ op: 'delete_style', id: style.id }], { label: t('删除风格「{name}」', { name: style.name }) }),
+      onDelete: style.preset ? undefined : () => confirmAction({
+        title: t('删除风格'),
+        message: t('确定删除风格「{name}」？此操作不可撤销。', { name: style.name }),
+        onConfirm: () => dispatchOps([{ op: 'delete_style', id: style.id }], { label: t('删除风格「{name}」', { name: style.name }), throwOnError: true }),
+      }),
     },
   })
 }
@@ -109,7 +113,7 @@ export function StyleView() {
   const ruleFileIssues = useDesk(s => s.state.ruleFileIssues) ?? []
   const [adding, setAdding] = React.useState(null)
   const [category, setCategory] = React.useState('全部')
-  const activeWikiSkill = wikiSkills.find(row => row.id === activeId)
+  const activeWikiSkill = wikiSkills.find(row => row.id === activeId || `skill:${row.skillName}` === activeId)
   const active = styles.find(row => row.id === activeId)
   const mine = styles.filter(row => !row.preset)
   const presets = styles.filter(row => row.preset)
@@ -128,7 +132,11 @@ export function StyleView() {
       {skill.status === 'proposed'
         ? <button type="button" className="md-pill is-small is-primary" disabled={Boolean(skill.content && skill.content.status !== 'ready')} onClick={() => dispatchOps([{ op: 'update_skill', id: skill.id, status: 'active' }], { label: t('启用规则「{name}」', { name: skill.name }), silent: true })}>{t('启用')}</button>
         : <button type="button" className="md-pill is-small" onClick={() => dispatchOps([{ op: 'update_skill', id: skill.id, status: 'proposed' }], { label: t('停用规则「{name}」', { name: skill.name }), silent: true })}>{t('停用')}</button>}
-      <IconButton icon="trash" label={t('删除规则「{name}」', { name: skill.name })} onClick={() => dispatchOps([{ op: 'delete_skill', id: skill.id }], { label: t('删除规则「{name}」', { name: skill.name }) })} />
+      <IconButton icon="trash" label={t('删除规则「{name}」', { name: skill.name })} onClick={() => confirmAction({
+        title: t('删除规则'),
+        message: t('确定删除规则「{name}」？', { name: skill.name }),
+        onConfirm: () => dispatchOps([{ op: 'delete_skill', id: skill.id }], { label: t('删除规则「{name}」', { name: skill.name }), throwOnError: true }),
+      })} />
     </li>
   )
   return (
@@ -204,7 +212,7 @@ export function StyleView() {
             <span className="md-tile-meta">{t('每种风格都会遵守')}</span>
             <span className="md-grow" />
             <button type="button" className="md-pill is-small" onClick={loadDesk}>{t('刷新')}</button>
-            <button type="button" className="md-pill is-small" onClick={learnSkills}><Icon name="spark" size={13} />{t('从数据中学习')}</button>
+            <button type="button" className="md-pill is-small" onClick={() => learnSkills()}><Icon name="spark" size={13} />{t('从数据中学习')}</button>
             <button type="button" className="md-pill is-small" onClick={exportSkills}><Icon name="bolt" size={13} />{t('导出为 Skill')}</button>
           </header>
           <ul>

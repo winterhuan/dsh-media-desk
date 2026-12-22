@@ -47,23 +47,25 @@ function metricTime(metric) {
   return Number.isFinite(time) ? time : -Infinity
 }
 
-/** Keep imported totals ahead of manual entries. Equal timestamps favor the last recorded snapshot. */
+/** Keep imported totals and cumulative snapshots ahead of manual increments per work and platform. Equal timestamps favor the last recorded snapshot. */
 function countedMetrics(numeric) {
-  const imported = new Set(numeric.filter(row => row.externalId && row.itemId).map(row => row.itemId))
+  const keyOf = row => JSON.stringify([row.itemId, row.platform])
+  const imported = new Set(numeric.filter(row => row.externalId && row.itemId).map(keyOf))
   const latest = new Map()
-  const metrics = []
+  const candidates = []
   let cumulativeDeduped = 0
   for (const row of numeric) {
-    if (!row.externalId && imported.has(row.itemId)) continue
-    if (!row.cumulative || !row.itemId) {
-      metrics.push(row)
+    const key = row.itemId ? keyOf(row) : null
+    if (key && !row.externalId && imported.has(key)) continue
+    if (!row.cumulative || !key) {
+      candidates.push(row)
       continue
     }
-    const key = JSON.stringify([row.itemId, row.platform])
     const previous = latest.get(key)
     if (previous) cumulativeDeduped += 1
     if (!previous || metricTime(row) >= metricTime(previous)) latest.set(key, row)
   }
+  const metrics = candidates.filter(row => !(row.itemId && !row.externalId && latest.has(keyOf(row))))
   return { metrics: metrics.concat([...latest.values()]), cumulativeDeduped }
 }
 
@@ -165,7 +167,9 @@ export async function exportSkill(state, home, { existingOnly = false } = {}) {
   if (existingOnly) {
     try { previous = await readFile(path, 'utf8') } catch (error) { if (error.code === 'ENOENT') return; throw error }
   }
+  const usesWikiSkill = typeof state.activeStyleId === 'string' && state.activeStyleId.startsWith('skill:')
   if (!rules.length && !style) {
+    if (existingOnly && usesWikiSkill) return
     // 之前导出过的旧 Skill 不再代表现在的设置，撤掉它
     await rm(dir, { recursive: true, force: true })
     if (existingOnly) return
@@ -174,7 +178,14 @@ export async function exportSkill(state, home, { existingOnly = false } = {}) {
   await mkdir(dir, { recursive: true })
   const description = tr('作者的自媒体写作风格和规则。写选题、脚本、标题或封面文案时使用。')
   const styleBlock = style ? `## ${tr('风格：{name}', { name: style.name })}\n\n${styleToVoice(style)}\n\n` : ''
-  const ruleBlock = rules.length ? `## ${tr('必须遵守的规则')}\n\n${rules.map(r => `- **${r.name}**${tr('：')}${r.rule}${r.scope ? tr('（适用范围：{scope}）', { scope: r.scope }) : ''}${r.evidence ? tr('（依据：{evidence}）', { evidence: r.evidence }) : ''}`).join('\n')}\n` : ''
+  const formatRule = r => {
+    let line = `- **${r.name}**${tr('：')}${r.rule}${r.scope ? tr('（适用范围：{scope}）', { scope: r.scope }) : ''}${r.evidence ? tr('（依据：{evidence}）', { evidence: r.evidence }) : ''}`
+    if (r.before?.trim() && r.after?.trim()) {
+      line += `\n  - ${tr('修改前：{text}', { text: r.before.trim() })}\n  - ${tr('修改后：{text}', { text: r.after.trim() })}`
+    }
+    return line
+  }
+  const ruleBlock = rules.length ? `## ${tr('必须遵守的规则')}\n\n${rules.map(formatRule).join('\n')}\n` : ''
   const body = `---\nname: ${name}\ndescription: ${description}\n---\n\n# ${tr('自媒体写作风格')}\n\n${tr('由「自媒体工作台」沉淀，更新于 {date}。', { date: new Date().toISOString().slice(0, 10) })}\n\n${styleBlock}${ruleBlock}`
   if (body !== previous) await writeFileAtomic(path, body, { mode: 0o600 })
   return { name, path, rules: rules.length, slug: slug(name, 'media-desk') }

@@ -1,7 +1,27 @@
 /** Bounded Store changes retain expected values so recovery cannot replace later work. */
 import { tr } from './i18n.js'
 
-const same = (a, b) => JSON.stringify(a) === JSON.stringify(b)
+function same(a, b) {
+  if (Object.is(a, b)) return true
+  if (a === null || b === null || typeof a !== 'object' || typeof b !== 'object') return false
+  if (Array.isArray(a) || Array.isArray(b)) {
+    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false
+    for (let index = 0; index < a.length; index++) {
+      const left = a[index] === undefined ? null : a[index]
+      const right = b[index] === undefined ? null : b[index]
+      if (!same(left, right)) return false
+    }
+    return true
+  }
+  if (a instanceof Date || b instanceof Date) return a instanceof Date && b instanceof Date && a.getTime() === b.getTime()
+  const keys = Object.keys(a).filter(key => a[key] !== undefined)
+  const otherKeys = Object.keys(b).filter(key => b[key] !== undefined)
+  if (keys.length !== otherKeys.length) return false
+  for (const key of keys) {
+    if (!Object.hasOwn(b, key) || b[key] === undefined || !same(a[key], b[key])) return false
+  }
+  return true
+}
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value)
 const keyed = value => Array.isArray(value) && value.every(row => object(row) && typeof row.id === 'string')
 const saved = (present, value) => present ? { present, value: structuredClone(value) } : { present }
@@ -22,10 +42,12 @@ export function stateChanges(before, after) {
         visit(a[key], b[key], [...path, key], Object.hasOwn(a, key), Object.hasOwn(b, key))
       }
     } else if (aPresent && bPresent && keyed(a) && keyed(b) && (a.length || b.length)) {
-      const was = new Map(a.map(row => [row.id, row]))
-      const next = new Map(b.map(row => [row.id, row]))
+      const was = new Map(a.map((row, position) => [row.id, row]))
+      const next = new Map(b.map((row, position) => [row.id, row]))
+      const wasIndex = new Map(a.map((row, position) => [row.id, position]))
+      const nextIndex = new Map(b.map((row, position) => [row.id, position]))
       for (const id of new Set([...was.keys(), ...next.keys()])) {
-        visit(was.get(id), next.get(id), [...path, { id }], was.has(id), next.has(id), next.has(id) ? b.findIndex(row => row.id === id) : a.findIndex(row => row.id === id))
+        visit(was.get(id), next.get(id), [...path, { id }], was.has(id), next.has(id), next.has(id) ? nextIndex.get(id) : wasIndex.get(id))
       }
     } else changes.push({ path, before: saved(aPresent, a), after: saved(bPresent, b), ...(index >= 0 ? { index } : {}) })
   }

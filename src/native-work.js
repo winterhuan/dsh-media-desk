@@ -9,7 +9,7 @@ import { applyRevision } from './produce.js'
 import { tr } from './i18n.js'
 import { DeskReader } from './desk-reader.js'
 import { validateRuleProposal } from './rule-files.js'
-import { readWikiWritingSkills } from './wiki.js'
+import { findWikiWritingSkill, readWikiWritingSkills } from './wiki.js'
 
 const hash = value => createHash('sha256').update(JSON.stringify(value)).digest('hex')
 const failure = (code, message, status = 409) => Object.assign(new Error(message), { code, status })
@@ -32,7 +32,7 @@ function stripJsonDataLines(text) {
   }).join('\n')
 }
 const readonly = messages => messages.some(message => message.source?.kind === 'user'
-  && /\bread[ -]only\b|只读|禁止写入|不要(?:保存|写入|修改)/i.test(stripJsonDataLines(message.content.filter(block => block.type === 'text').map(block => block.text).join('\n'))))
+  && /(?:\bread[ -]only\b|只读|禁止写入|(?:^|[，。,.!！；;：:\s])(?:但|请|先|暂且|暂时)?(?:不要|别|勿)(?:(?:保存|写入|修改|改动)(?:(?:这个|这篇|这份|当前|原有|原|任何)?(?:文件|原稿|原文|本文|文章|作品|草稿|内容|东西))?|(?:做|进行)?任何(?:保存|写入|修改|改动))(?=$|[，。,.!！；;\s]))/i.test(stripJsonDataLines(message.content.filter(block => block.type === 'text').map(block => block.text).join('\n'))))
 
 /** One Host service for native stages, ordinary edits and structured stages. */
 export class NativeWork {
@@ -241,7 +241,14 @@ export class NativeWork {
     const current = { turn: call.data.turn, messageId: message.id, fingerprint: hash(message),
       readOnly: readonly([message]), selectionVersions: {} }
     for (const block of message.content) if (block.type === 'text') {
-      for (const match of block.text.matchAll(/\[Media Desk selection: (\{[^\n]+\})\]/g)) Object.assign(current.selectionVersions, JSON.parse(match[1]))
+      for (const match of block.text.matchAll(/\[Media Desk selection: (\{[^\n]+\})\]/g)) {
+        try {
+          const parsed = JSON.parse(match[1])
+          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) Object.assign(current.selectionVersions, parsed)
+        } catch {
+          // Ignore malformed selection markers in free-form user text.
+        }
+      }
     }
     if (write && current.readOnly) throw failure('native/read-only', 'This input permits reading only', 403)
     if (checkSelection) this.store.notes.assertExpected(state, current.selectionVersions ?? {})
@@ -271,7 +278,7 @@ export class NativeWork {
       return page({ id: work.id, title: work.title, kind: work.kind, status: work.status, content: work.content, production, drafts, url: work.url, source: work.source, tags: work.tags,
         sourceContent: work.sourceContent, materialContent: work.materialContent, sources: work.noteMetadata?.sources,
         captureStatus: work.captureStatus, captureError: work.captureError, reviewPath: work.reviewPath,
-        people: state.people.filter(row => work.personaIds?.includes(row.id)), angles: state.angles.filter(row => work.angleIds?.includes(row.id)),
+        people: state.people.filter(row => work.personaIds?.includes(row.id)), angles: state.angles.filter(row => work.angleId === row.id),
         body: work.body, styleId: work.styleId, previousVersion: work.previousVersion, stage })
     }
     if (kind === 'preferences') {
@@ -294,7 +301,7 @@ export class NativeWork {
       }
       const effectiveStyleId = work.styleId === undefined ? state.activeStyleId : work.styleId
       const wikiSkill = typeof effectiveStyleId === 'string' && effectiveStyleId.startsWith('skill:')
-        ? (await readWikiWritingSkills(work.content?.wikiRoot ?? this.store.notes.wikiRoot)).find(row => row.id === effectiveStyleId) ?? null
+        ? findWikiWritingSkill(await readWikiWritingSkills(work.content?.wikiRoot ?? this.store.notes.wikiRoot), effectiveStyleId)
         : null
       return page({ voice: state.voice, activeStyleId: state.activeStyleId,
       ...(wikiSkill ? { writingSkill: wikiSkill } : {}),
@@ -519,13 +526,15 @@ export class NativeWork {
         const selectedStyleId = work.styleId === undefined ? state.activeStyleId : work.styleId
         const selectedStyle = state.styles?.find(row => row.id === selectedStyleId)
         const selectedWikiSkill = typeof selectedStyleId === 'string' && selectedStyleId.startsWith('skill:')
-          ? (await readWikiWritingSkills(work.content?.wikiRoot ?? this.store.notes.wikiRoot)).find(row => row.id === selectedStyleId) ?? null
+          ? findWikiWritingSkill(await readWikiWritingSkills(work.content?.wikiRoot ?? this.store.notes.wikiRoot), selectedStyleId)
           : null
         request.data.preferenceVersions = { voice: state.voice?.content?.snapshot ?? state.voice?.content,
           style: selectedWikiSkill
             ? { wikiSkillId: selectedWikiSkill.id, skillName: selectedWikiSkill.skillName, skillPath: selectedWikiSkill.skillPath, checkerScript: selectedWikiSkill.checkerScript, checklistPath: selectedWikiSkill.checklistPath }
             : (selectedStyle?.content?.snapshot ?? selectedStyle?.content ?? (selectedStyle?.preset ? { presetId: selectedStyle.id } : null)),
-          rules: state.skills.filter(row => !row.sample && ['active', 'exported'].includes(row.status)).map(row => row.content?.snapshot ?? row.content) }
+          rules: state.skills
+            .filter(row => !row.sample && ['active', 'exported'].includes(row.status) && row.content)
+            .map(row => ({ ...(row.content.snapshot ?? row.content), id: row.id, kind: 'rule' })) }
       }
       request.inputTextHash = hash([{ type: 'text', text: stageText(request) }])
       await this.store.mutate('受理原生任务', async draft => {
@@ -633,11 +642,39 @@ export class NativeWork {
       || Object.keys(row).some(key => !['name', 'rule', 'evidence', 'scope', 'before', 'after', 'relatedRuleId'].includes(key))))) throw failure('native/rules-invalid', 'Provide up to 24 writing rule proposals with evidence and scope', 400)
     if (stage.kind === 'article') {
       const ids = (stage.data.preferenceVersions?.rules ?? []).map(row => row.id)
+      const idSet = new Set(ids)
       const checks = result.ruleChecks ?? []
-      if (!Array.isArray(checks) || checks.length !== ids.length || new Set(checks.map(row => row?.id)).size !== ids.length
-        || checks.some(row => !row || !ids.includes(row.id) || !['pass', 'not-applicable'].includes(row.status)
+      if (!Array.isArray(checks)) {
+        throw failure('native/rule-checks-required', `Check every frozen writing rule exactly once (missing: [${ids.join(', ')}]); ruleChecks must be an array. Fix violations before submitting.`, 400)
+      }
+      const seen = new Set()
+      const duplicates = []
+      const extra = []
+      const invalid = []
+      for (const row of checks) {
+        const id = row && typeof row === 'object' ? row.id : undefined
+        if (typeof id !== 'string' || !idSet.has(id)) {
+          extra.push(String(id ?? '<missing-id>'))
+          continue
+        }
+        if (seen.has(id)) duplicates.push(id)
+        else seen.add(id)
+        if (!['pass', 'not-applicable'].includes(row.status)
           || typeof row.reason !== 'string' || !row.reason.trim() || row.reason.length > 2000
-          || Object.keys(row).some(key => !['id', 'status', 'reason'].includes(key)))) throw failure('native/rule-checks-required', 'Check every frozen writing rule exactly once; provide id, pass or not-applicable, and a concrete reason. Fix violations before submitting.', 400)
+          || Object.keys(row).some(key => !['id', 'status', 'reason'].includes(key))) {
+          invalid.push(id)
+        }
+      }
+      const missing = ids.filter(id => !seen.has(id))
+      if (missing.length || extra.length || duplicates.length || invalid.length) {
+        const details = [
+          missing.length ? `missing: [${missing.join(', ')}]` : '',
+          extra.length ? `unexpected: [${extra.join(', ')}]` : '',
+          duplicates.length ? `duplicate: [${[...new Set(duplicates)].join(', ')}]` : '',
+          invalid.length ? `invalid: [${[...new Set(invalid)].join(', ')}]` : '',
+        ].filter(Boolean).join('; ')
+        throw failure('native/rule-checks-required', `Check every frozen writing rule exactly once (${details}); provide id, pass or not-applicable, and a concrete reason. Fix violations before submitting.`, 400)
+      }
     }
     if (stage.kind === 'plan') this.ctx.mediaDesk.producer.validatePlan(result, stage.data.settings)
     const allowed = { article: ['article', 'sources', 'ruleChecks'], style: ['name', 'summary', 'tone', 'sentences', 'opening', 'structure', 'logic', 'story', 'flow', 'words', 'avoid', 'samples', 'sources'],

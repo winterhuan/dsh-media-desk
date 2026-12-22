@@ -4,6 +4,11 @@ const text = (value, vars) => vars ? value.replace(/\{(\w+)\}/g, (match, key) =>
 
 const TIMEOUT_MS = 300_000
 const MAX_IMAGE_BYTES = 40_000_000
+const MAX_RESPONSE_BYTES = 64_000_000
+const MAX_REDIRECTS = 5
+const DOWNLOAD_RETRIES = 2
+const RETRY_DELAY_MS = 100
+const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308])
 
 function extensionOf(buffer) {
   if (buffer.length > 8 && buffer[0] === 0x89 && buffer[1] === 0x50) return '.png'
@@ -37,6 +42,84 @@ function explain(status, detail, tr) {
 function permanent(error) {
   error.permanent = true
   return error
+}
+
+function httpError(message, status, { retryable, permanent: isPermanent } = {}) {
+  const error = new Error(message)
+  if (status !== undefined) error.status = status
+  if (retryable !== undefined) error.retryable = retryable
+  if (isPermanent) error.permanent = true
+  return error
+}
+
+function parseExtra(raw, tr) {
+  if (raw === undefined || raw === null || raw === '') return {}
+  try {
+    const value = typeof raw === 'string' ? JSON.parse(raw) : raw
+    if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('invalid extra')
+    return value
+  } catch {
+    throw permanent(new Error(tr('生图配置的 extra 必须是 JSON 对象')))
+  }
+}
+
+async function readBoundedText(res, tr, limit = MAX_RESPONSE_BYTES) {
+  if (!res.body || typeof res.body.getReader !== 'function') {
+    const value = await res.text()
+    if (Buffer.byteLength(value) > limit) throw permanent(new Error(tr('生图服务响应过大')))
+    return value
+  }
+  const reader = res.body.getReader()
+  const chunks = []
+  let total = 0
+  try {
+    for (;;) {
+      const { done, value } = await reader.read()
+      if (done) break
+      const chunk = Buffer.from(value)
+      total += chunk.length
+      if (total > limit) {
+        try { await reader.cancel() } catch {}
+        throw permanent(new Error(tr('生图服务响应过大')))
+      }
+      chunks.push(chunk)
+    }
+  } finally {
+    try { reader.releaseLock() } catch {}
+  }
+  return Buffer.concat(chunks, total).toString('utf8')
+}
+
+async function readBoundedImage(res, tr) {
+  const length = Number(res.headers?.get?.('content-length'))
+  if (Number.isFinite(length) && length > MAX_IMAGE_BYTES) {
+    try { await res.body?.cancel?.() } catch {}
+    throw permanent(new Error(tr('图片太大')))
+  }
+  if (!res.body || typeof res.body.getReader !== 'function') {
+    const buffer = Buffer.from(await res.arrayBuffer())
+    if (buffer.length > MAX_IMAGE_BYTES) throw permanent(new Error(tr('图片太大')))
+    return buffer
+  }
+  const reader = res.body.getReader()
+  const chunks = []
+  let total = 0
+  try {
+    for (;;) {
+      const { done, value } = await reader.read()
+      if (done) break
+      const chunk = Buffer.from(value)
+      total += chunk.length
+      if (total > MAX_IMAGE_BYTES) {
+        try { await reader.cancel() } catch {}
+        throw permanent(new Error(tr('图片太大')))
+      }
+      chunks.push(chunk)
+    }
+  } finally {
+    try { reader.releaseLock() } catch {}
+  }
+  return Buffer.concat(chunks, total)
 }
 
 /**
@@ -98,40 +181,101 @@ function sameOrigin(href, baseUrl) {
   }
 }
 
+/** Fetch one hop with manual redirects, public-address checks and bounded streaming reads. */
+async function downloadCandidate(href, image, fetchImpl, signal, tr) {
+  let stayedTrusted = sameOrigin(href, image.baseUrl)
+  let current
+  try {
+    current = stayedTrusted ? new URL(href) : await assertPublicUrl(href, tr)
+  } catch (error) {
+    throw permanent(error)
+  }
+  let redirects = 0
+  for (;;) {
+    let download
+    try {
+      download = await fetchImpl(current, {
+        signal,
+        redirect: 'manual',
+        ...(stayedTrusted && image.apiKey ? { headers: { authorization: `Bearer ${image.apiKey}` } } : {}),
+      })
+    } catch (error) {
+      if (signal?.aborted) throw error
+      const failure = new Error(tr('下载图片失败：{reason}', { reason: redact(error?.cause?.code ?? error?.message ?? '', image.apiKey) }))
+      failure.retryable = true
+      failure.cause = error
+      throw failure
+    }
+    if (REDIRECT_STATUSES.has(download.status)) {
+      const location = download.headers?.get?.('location')
+      try { await download.body?.cancel?.() } catch {}
+      if (!location) throw httpError(tr('下载图片失败（{status}）', { status: download.status }), download.status, { permanent: true })
+      if (redirects >= MAX_REDIRECTS) throw httpError(tr('图片下载重定向次数过多'), download.status, { permanent: true })
+      redirects += 1
+      let next
+      try {
+        next = new URL(location, current)
+      } catch {
+        throw httpError(tr('生图服务返回的图片地址无法识别：{url}', { url: String(location).slice(0, 120) }), download.status, { permanent: true })
+      }
+      stayedTrusted = stayedTrusted && sameOrigin(next.href, image.baseUrl)
+      if (!stayedTrusted) {
+        try {
+          await assertPublicUrl(next.href, tr)
+        } catch (error) {
+          if (error.status === undefined) error.status = download.status
+          throw permanent(error)
+        }
+      }
+      current = next
+      continue
+    }
+    if (!download.ok) {
+      try { await download.body?.cancel?.() } catch {}
+      throw httpError(tr('下载图片失败（{status}）', { status: download.status }), download.status, { retryable: download.status >= 500 })
+    }
+    return await readBoundedImage(download, tr)
+  }
+}
+
 async function downloadImage(entry, image, fetchImpl, signal, tr) {
   const candidates = imageUrlCandidates(entry.url, image.baseUrl)
   if (!candidates.length) throw permanent(new Error(tr('生图服务返回的图片地址无法识别：{url}', { url: String(entry.url).slice(0, 120) })))
   let last = null
   for (const href of candidates) {
-    const trusted = sameOrigin(href, image.baseUrl)
-    let url
-    try {
-      url = trusted ? new URL(href) : await assertPublicUrl(href, tr)
-    } catch (err) {
-      last = permanent(err)
-      continue
+    for (let attempt = 0; attempt <= DOWNLOAD_RETRIES; attempt += 1) {
+      try {
+        const buffer = await downloadCandidate(href, image, fetchImpl, signal, tr)
+        return { buffer, revisedPrompt: entry.revised_prompt }
+      } catch (error) {
+        last = error
+        const retryable = !error?.permanent && (error?.retryable || error?.name === 'TypeError')
+        if (signal?.aborted || !retryable || attempt >= DOWNLOAD_RETRIES) break
+        try {
+          await sleep(RETRY_DELAY_MS * (attempt + 1), signal)
+        } catch (sleepError) {
+          last = sleepError
+          break
+        }
+      }
     }
-    const download = await fetchImpl(url, { signal, ...(trusted && image.apiKey ? { headers: { authorization: `Bearer ${image.apiKey}` } } : {}) })
-    if (!download.ok) {
-      last = new Error(tr('下载图片失败（{status}）', { status: download.status }))
-      last.retryable = download.status >= 500
-      continue
-    }
-    return { buffer: Buffer.from(await download.arrayBuffer()), revisedPrompt: entry.revised_prompt }
+    if (signal?.aborted) break
   }
-  throw last
+  if (last && typeof last === 'object') last.noResubmit = true
+  throw last ?? permanent(new Error(tr('下载图片失败')))
 }
 
 async function requestOpenAI(image, prompt, fetchImpl, signal, tr) {
-  const extra = image.extra ? JSON.parse(image.extra) : {}
+  const extra = parseExtra(image.extra, tr)
   const body = { model: image.model, prompt, n: 1, ...(image.size ? { size: image.size } : {}), ...(image.quality ? { quality: image.quality } : {}), ...extra }
-  const res = await fetchImpl(`${image.baseUrl}/images/generations`, {
+  const baseUrl = String(image.baseUrl ?? '').replace(/\/+$/, '')
+  const res = await fetchImpl(`${baseUrl}/images/generations`, {
     method: 'POST',
     headers: { authorization: `Bearer ${image.apiKey}`, 'content-type': 'application/json' },
     body: JSON.stringify(body),
     signal,
   })
-  const raw = await res.text()
+  const raw = await readBoundedText(res, tr)
   let data = null
   try {
     data = JSON.parse(raw)
@@ -139,13 +283,14 @@ async function requestOpenAI(image, prompt, fetchImpl, signal, tr) {
     // 网关偶尔返回 HTML 错误页
   }
   if (!res.ok) {
-    const error = new Error(explain(res.status, redact(data?.error?.message ?? data?.message ?? '', image.apiKey), tr))
-    error.retryable = res.status >= 500
-    throw error
+    throw httpError(explain(res.status, redact(data?.error?.message ?? data?.message ?? '', image.apiKey), tr), res.status, { retryable: res.status >= 500 })
   }
   // OpenAI 系放在 data[0]，部分国内服务放在 images[0]
   const entry = data?.data?.[0] ?? data?.images?.[0]
-  if (entry?.b64_json) return { buffer: Buffer.from(entry.b64_json, 'base64'), revisedPrompt: entry.revised_prompt }
+  if (entry?.b64_json) {
+    const clean = String(entry.b64_json).replace(/^data:[^;]*;base64,/i, '')
+    return { buffer: Buffer.from(clean, 'base64'), revisedPrompt: entry.revised_prompt }
+  }
   if (entry?.url) return downloadImage(entry, image, fetchImpl, signal, tr)
   const error = new Error(entry?.file_path ? tr('生图服务只返回了它本机的文件路径，没有可下载的地址') : tr('生图服务没有返回图片'))
   error.retryable = !data
@@ -187,7 +332,8 @@ async function requestBailian(image, prompt, fetchImpl, signal, tr) {
   const parameters = {}
   const size = bailianSize(image.size)
   if (size) parameters.size = size
-  if (image.extra) Object.assign(parameters, JSON.parse(image.extra))
+  const extra = parseExtra(image.extra, tr)
+  Object.assign(parameters, extra)
   const body = {
     model: image.model,
     input: { messages: [{ role: 'user', content: [{ text: prompt }] }] },
@@ -199,7 +345,7 @@ async function requestBailian(image, prompt, fetchImpl, signal, tr) {
     body: JSON.stringify(body),
     signal,
   })
-  const raw = await res.text()
+  const raw = await readBoundedText(res, tr)
   let data = null
   try {
     data = JSON.parse(raw)
@@ -207,15 +353,14 @@ async function requestBailian(image, prompt, fetchImpl, signal, tr) {
     // 网关偶尔返回 HTML 错误页
   }
   if (!res.ok) {
-    const error = new Error(explain(res.status, redact(data?.message ?? data?.error?.message ?? '', image.apiKey), tr))
-    error.retryable = res.status >= 500
-    throw error
+    throw httpError(explain(res.status, redact(data?.message ?? data?.error?.message ?? '', image.apiKey), tr), res.status, { retryable: res.status >= 500 })
   }
   // 百炼可能在 200 里返回业务错误码
   if (data?.code) {
-    const error = new Error(tr('百炼返回错误：{message}', { message: redact(data.message ?? data.code, image.apiKey) }))
-    error.retryable = /Throttling|InternalError|ServiceUnavailable|RequestTimeOut/i.test(String(data.code))
-    throw error
+    const code = String(data.code)
+    throw httpError(tr('百炼返回错误：{message}', { message: redact(data.message ?? data.code, image.apiKey) }),
+      /^Throttling/i.test(code) ? 429 : undefined,
+      { retryable: /Throttling|InternalError|ServiceUnavailable|RequestTimeOut/i.test(code) })
   }
   const content = data?.output?.choices?.[0]?.message?.content
   const url = Array.isArray(content) ? content.find(row => typeof row?.image === 'string' && row.image)?.image : null
@@ -247,8 +392,8 @@ function wanError(data, image) {
 }
 
 /** 万相异步：提交任务，轮询 task_id，成功后下载 results[].url。 */
-async function requestWan(image, prompt, fetchImpl, signal, tr, pollIntervalMs = 3000) {
-  const extra = image.extra ? JSON.parse(image.extra) : {}
+async function requestWan(image, prompt, fetchImpl, signal, tr, options = {}, pollIntervalMs = 3000) {
+  const extra = parseExtra(image.extra, tr)
   const { negative_prompt: negativePrompt, ...parameterExtra } = extra
   const parameters = { n: 1 }
   const size = bailianSize(image.size)
@@ -265,7 +410,7 @@ async function requestWan(image, prompt, fetchImpl, signal, tr, pollIntervalMs =
     body: JSON.stringify({ model: image.model, input, parameters }),
     signal,
   })
-  const submitRaw = await submit.text()
+  const submitRaw = await readBoundedText(submit, tr)
   let submitted = null
   try {
     submitted = JSON.parse(submitRaw)
@@ -273,76 +418,102 @@ async function requestWan(image, prompt, fetchImpl, signal, tr, pollIntervalMs =
     // 网关偶尔返回 HTML 错误页
   }
   if (!submit.ok) {
-    const error = new Error(explain(submit.status, wanError(submitted, image), tr))
-    error.retryable = submit.status >= 500
-    throw error
+    throw httpError(explain(submit.status, wanError(submitted, image), tr), submit.status, { retryable: submit.status >= 500 })
   }
-  if (submitted?.code) throw new Error(tr('万相返回错误：{message}', { message: wanError(submitted, image) || submitted.code }))
+  if (submitted?.code) {
+    const code = String(submitted.code)
+    throw httpError(tr('万相返回错误：{message}', { message: wanError(submitted, image) || submitted.code }),
+      /^Throttling/i.test(code) ? 429 : undefined,
+      { retryable: /Throttling|InternalError|ServiceUnavailable|RequestTimeOut/i.test(code) })
+  }
   const taskId = submitted?.output?.task_id
   if (!taskId) throw new Error(tr('万相没有返回任务 ID'))
 
-  const startedAt = Date.now()
-  let interval = Math.max(1, pollIntervalMs)
-  let failures = 0
-  for (;;) {
-    await sleep(interval, signal)
-    let res
-    try {
-      res = await fetchImpl(wanTaskEndpoint(image.baseUrl, taskId), {
-        headers: { authorization: `Bearer ${image.apiKey}` },
-        signal,
-      })
-    } catch (err) {
-      if (signal?.aborted) throw err
-      failures += 1
-      if (failures >= 5) {
-        const error = new Error(tr('查询万相任务失败：{message}', { message: err.message }))
-        error.permanent = true
-        throw error
-      }
-      continue
-    }
-    const raw = await res.text()
-    let data = null
-    try {
-      data = JSON.parse(raw)
-    } catch {
-      // 轮询偶尔会拿到非 JSON 的错误页
-    }
-    if (!res.ok) {
-      if (res.status >= 500) {
+  try {
+    if (typeof options?.onTask === 'function') await options.onTask(taskId)
+    const startedAt = Date.now()
+    let interval = Math.max(1, pollIntervalMs)
+    let failures = 0
+    for (;;) {
+      await sleep(interval, signal)
+      let res
+      try {
+        res = await fetchImpl(wanTaskEndpoint(image.baseUrl, taskId), {
+          headers: { authorization: `Bearer ${image.apiKey}` },
+          signal,
+        })
+      } catch (err) {
+        if (signal?.aborted) throw err
         failures += 1
         if (failures >= 5) {
-          const error = new Error(explain(res.status, wanError(data, image), tr))
+          const error = new Error(tr('查询万相任务失败：{message}', { message: err.message }))
           error.permanent = true
           throw error
         }
         continue
       }
-      throw new Error(explain(res.status, wanError(data, image), tr))
+      const raw = await readBoundedText(res, tr)
+      let data = null
+      try {
+        data = JSON.parse(raw)
+      } catch {
+        // 轮询偶尔会拿到非 JSON 的错误页
+      }
+      if (!res.ok) {
+        if (res.status === 429) {
+          failures += 1
+          interval = Math.min(interval * 2, 30_000)
+          if (failures >= 10) throw httpError(explain(res.status, wanError(data, image), tr), res.status, { retryable: true })
+          continue
+        }
+        if (res.status >= 500) {
+          failures += 1
+          if (failures >= 5) throw httpError(explain(res.status, wanError(data, image), tr), res.status, { permanent: true })
+          continue
+        }
+        throw httpError(explain(res.status, wanError(data, image), tr), res.status)
+      }
+      if (data?.code) {
+        const code = String(data.code)
+        if (/^Throttling/i.test(code)) {
+          failures += 1
+          interval = Math.min(interval * 2, 30_000)
+          if (failures >= 10) throw httpError(tr('万相返回错误：{message}', { message: wanError(data, image) || data.code }), 429, { retryable: true })
+          continue
+        }
+        throw httpError(tr('万相返回错误：{message}', { message: wanError(data, image) || data.code }),
+          undefined,
+          { retryable: /InternalError|ServiceUnavailable|RequestTimeOut/i.test(code) })
+      }
+      failures = 0
+      const output = data?.output
+      const status = output?.task_status
+      if (status === 'SUCCEEDED') {
+        const results = Array.isArray(output.results) ? output.results : []
+        const url = results.find(row => typeof row?.url === 'string' && row.url)?.url
+        if (url) {
+          const downloaded = await downloadImage({ url }, image, fetchImpl, signal, tr)
+          return { ...downloaded, taskId }
+        }
+        const failed = results.find(row => row?.code || row?.message)
+        throw new Error(tr('万相任务没有返回图片：{message}', { message: redact(failed?.message ?? failed?.code ?? '', image.apiKey) }))
+      }
+      if (status === 'FAILED') throw new Error(tr('万相任务失败：{message}', { message: wanError(output, image) || tr('未知原因') }))
+      if (status === 'CANCELED') throw new Error(tr('万相任务已取消'))
+      if (status === 'UNKNOWN') throw new Error(tr('万相任务不存在或已过期'))
+      if (status !== 'PENDING' && status !== 'RUNNING') throw new Error(tr('万相任务状态异常：{status}', { status: String(status ?? '') }))
+      if (Date.now() - startedAt > 30_000) interval = Math.max(interval, 10_000)
     }
-    failures = 0
-    if (data?.code) throw new Error(tr('万相返回错误：{message}', { message: wanError(data, image) || data.code }))
-    const output = data?.output
-    const status = output?.task_status
-    if (status === 'SUCCEEDED') {
-      const results = Array.isArray(output.results) ? output.results : []
-      const url = results.find(row => typeof row?.url === 'string' && row.url)?.url
-      if (url) return downloadImage({ url }, image, fetchImpl, signal, tr)
-      const failed = results.find(row => row?.code || row?.message)
-      throw new Error(tr('万相任务没有返回图片：{message}', { message: redact(failed?.message ?? failed?.code ?? '', image.apiKey) }))
-    }
-    if (status === 'FAILED') throw new Error(tr('万相任务失败：{message}', { message: wanError(output, image) || tr('未知原因') }))
-    if (status === 'CANCELED') throw new Error(tr('万相任务已取消'))
-    if (status === 'UNKNOWN') throw new Error(tr('万相任务不存在或已过期'))
-    if (status !== 'PENDING' && status !== 'RUNNING') throw new Error(tr('万相任务状态异常：{status}', { status: String(status ?? '') }))
-    if (Date.now() - startedAt > 30_000) interval = Math.max(interval, 10_000)
+  } catch (error) {
+    // 任务已经提交并产生 taskId，任何后续失败都不能触发外层重新提交付费任务。
+    if (error && typeof error === 'object') error.noResubmit = true
+    throw error
   }
 }
 
 async function requestOnce(image, prompt, fetchImpl, signal, tr, options) {
   if (image.protocol === 'bailian') return requestBailian(image, prompt, fetchImpl, signal, tr)
-  if (image.protocol === 'wan') return requestWan(image, prompt, fetchImpl, signal, tr, options.pollIntervalMs)
+  if (image.protocol === 'wan') return requestWan(image, prompt, fetchImpl, signal, tr, options, options.pollIntervalMs)
   return requestOpenAI(image, prompt, fetchImpl, signal, tr)
 }
 
@@ -355,25 +526,45 @@ function isUrlError(err) {
  * 生成一张图。网关抖动时自动重试一次。
  * @param {object} image - 设置里的生图配置。
  * @param {string} prompt - 提示词。
- * @param {{fetchImpl?: typeof fetch, signal?: AbortSignal}} [options]
- * @returns {Promise<{buffer: Buffer, ext: string}>} 图片内容和扩展名。
+ * @param {{fetchImpl?: typeof fetch, signal?: AbortSignal, pollIntervalMs?: number, onTask?: (taskId: string) => void | Promise<void>, translate?: Function}} [options]
+ * @returns {Promise<{buffer: Buffer, ext: string, revisedPrompt?: string, taskId?: string}>} 图片内容和扩展名。
  */
-export async function generateImage(image, prompt, { fetchImpl = fetch, signal, pollIntervalMs, translate: tr = text } = {}) {
+export async function generateImage(image, prompt, { fetchImpl = fetch, signal, pollIntervalMs, onTask, translate: tr = text } = {}) {
   let lastError = null
   for (let attempt = 0; attempt < 2; attempt += 1) {
+    if (attempt > 0) {
+      try {
+        await sleep(RETRY_DELAY_MS * attempt, signal)
+      } catch (error) {
+        lastError = error
+        break
+      }
+    }
     const timeout = AbortSignal.timeout(TIMEOUT_MS)
     const combined = signal ? AbortSignal.any([signal, timeout]) : timeout
     try {
-      const { buffer } = await requestOnce(image, prompt, fetchImpl, combined, tr, { pollIntervalMs })
-      return imageBuffer(buffer, tr)
+      const result = await requestOnce(image, prompt, fetchImpl, combined, tr, { pollIntervalMs, onTask })
+      const { buffer, ext } = imageBuffer(result.buffer, tr)
+      return {
+        buffer,
+        ext,
+        ...(result.revisedPrompt !== undefined ? { revisedPrompt: result.revisedPrompt } : {}),
+        ...(result.taskId ? { taskId: result.taskId } : {}),
+      }
     } catch (err) {
       if (signal?.aborted) throw err
       lastError = err
-      if (err.permanent || isUrlError(err)) break
+      if (err.permanent || err.noResubmit || isUrlError(err)) break
       const network = err.name === 'TypeError' || err.name === 'TimeoutError'
       if (!err.retryable && !network) break
     }
   }
+  lastError ??= new Error('Image generation failed')
   const message = lastError.name === 'TimeoutError' ? tr('生图超时，可以重试') : isUrlError(lastError) ? tr('图片地址不对：{reason}', { reason: redact(lastError.message, image.apiKey) }) : lastError.name === 'TypeError' ? tr('连不上生图服务：{reason}', { reason: redact(lastError.cause?.code ?? lastError.message, image.apiKey) }) : redact(lastError.message, image.apiKey)
-  throw new Error(message)
+  const error = new Error(message)
+  if (lastError.status !== undefined) error.status = lastError.status
+  if (lastError.retryable !== undefined) error.retryable = lastError.retryable
+  if (lastError.permanent !== undefined) error.permanent = lastError.permanent
+  if (lastError.noResubmit) error.noResubmit = true
+  throw error
 }

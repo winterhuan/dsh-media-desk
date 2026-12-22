@@ -1,24 +1,24 @@
 # 插件执行适配
 
-插件兼容执行层随 Media Desk 包提供 `scripts/media-desk.mjs`，复用 Store、Notes、Settings、MediaFiles 和保存回执。技能目录中的 `scripts/media-desk.mjs` 与 npm 命令只提供读取和校验；业务操作使用包根目录下的执行适配。需要 Node >=22.19 与已安装依赖的包。无需启动 DSH 服务即可 standalone 执行；同一个 data home 与 Wiki 的插件启动后直接读回。
+插件兼容执行层随 Media Desk 包提供 `scripts/media-desk.mjs`，复用 Store、Notes、Settings、MediaFiles 和保存回执。技能目录中的 `scripts/media-desk.mjs` 与 npm 命令只提供读取和校验；业务操作使用包根目录下的执行适配。需要 Node >=20.12（包 `engines` 声明 `>=20`，推荐 22.19+）与已安装依赖的包。无需启动 DSH 服务即可 standalone 执行；同一个 data home 与 Wiki 的插件启动后直接读回。
 
 ```sh
 node /absolute/media-desk-package/scripts/media-desk.mjs read --mode standalone --home /absolute/dsh-home --wiki /absolute/wiki --input /absolute/read.json
 node /absolute/media-desk-package/scripts/media-desk.mjs commit --mode plugin --input /absolute/commit.json --login-log /absolute/live.log
 ```
 
-默认 home 为 DSH_HOME 或 ~/.dsh/profiles/media/data，Wiki 为 WIKI_PATH 或 ~/wiki。本机日常 plugin 使用 web profile；地址以当前服务配置为准。认证从指定实时日志或 MEDIA_DESK_LOGIN_URL 读取，令牌不写入输出。不同 profile 显式传 URL 和日志。auto 在可认证 Host 上运行；显式 home 选择离线数据，不自动切去另一 profile。旧发布包不含 skill 接口时报版本缺口，不绕开校验。
+默认 home 为 DSH_HOME 或 ~/.dsh，Wiki 为 WIKI_PATH 或 ~/wiki。本机日常 plugin 使用 web profile；macOS/Linux 自动发现会先读取 `$DSH_HOME/services/config.json` 中已安装 Media Desk 的日常 profile（如 web 对应 3080 与 `logs/dsh-web.log`），没有统一配置时再回退旧的 `installations/dsh-media/.artifacts/dsh-media-*.log`（3085）。也可用 `--profile` 选择已安装 profile，或显式传 URL 和日志。认证从指定实时日志或 MEDIA_DESK_LOGIN_URL 读取，令牌不写入输出。auto 在可认证 Host 上运行；显式 home 选择离线数据，不自动切去另一 profile。旧发布包不含 skill 接口时报版本缺口，不绕开校验。
 
-所有输入是 JSON 对象。大结果保存到私有 resultFile；需要完整对象时读取该文件。--out 必须为尚未存在的路径。
+所有输入是 JSON 对象。`expectedContent` 统一传作品版本映射 `{"<workId>":{"revision":<整数>,"sha256":"<64位小写十六进制>"}}`，从 read 结果（`expectedContent` 或 `current.registeredVersion`）取得；修改文件并校验后重新读取，传新的版本，不能只传裸 sha256 字符串。大结果保存到私有 resultFile；需要完整对象时读取该文件。--out 必须为尚未存在的路径。
 
 | action | input |
 |---|---|
 | read | {kind:"works"}；{kind:"work",id}；kind 也可 preferences、metrics、people、requests |
 | ops | {operations:[{op:...,id,...}],expectedContent:{[id]:{revision,sha256}},expectedPreferences?:{"style:<id>"或"rule:<id>":{revision,sha256}},resultId?,label?} |
-| begin | {id,requestId,format:"article"或"script",withImages?}，返回 request 与冻结 preferences |
-| commit | {source:"file",requestId,expectedContent:{[id]:{revision,sha256}},plan:{...},result:{sources,ruleChecks}}；旧 JSON 正文提交仅兼容既有调用 |
-| rules | {result:{rules:[{name,rule,evidence,scope,before?,after?,relatedRuleId?}]},learningSource?,resultId?} |
-| style | {result:{name,summary,tone,sentences,opening,structure,logic,story,flow,words,avoid,samples},sourceUrls?,sampleMaterial?,resultId?} |
+| begin | {id,requestId,format:"article"或"script",withImages?}，返回 request 与冻结 preferences；使用外置 image-generation 并由 asset 关联图片时必须显式传 withImages:false，避免 plugin 模式 Host 自动发起重复付费生图并导致 asset 409 冲突 |
+| commit | {source:"file",requestId,expectedContent:{[id]:{revision,sha256}},plan:{...},result:{sources,ruleChecks}}；先直接编辑已登记 Notes 文件 -> validate -> 重新读取并用新 expectedContent 提交；旧 JSON 正文提交仅兼容既有调用 |
+| rules | {result:{rules:[{name,rule,evidence,scope,before?,after?,relatedRuleId?}]},learningSource?,resultId?}；每个提案 name/rule/evidence/scope 必填非空，before/after 必须成对出现，relatedRuleId 必须指向已有非示例规则；最多 24 条；也可传 {ruleFiles:[{id,sha256}],pendingReview?} 引用已写入并校验的提案文件，两者不混用 |
+| style | {result:{name,summary,tone,sentences,opening,structure,logic,story,flow,words,avoid,samples,sources?},sourceUrls?,sampleMaterial?,resultId?}；name 与 summary 必填非空，其余文本字段截断到限制，words/avoid/samples 为字符串数组；sources 每项需 title/reference/date/limitations 及可选 http(s) url |
 | cancel | {requestId}，取消尚未接受的独立制作请求 |
 | upload | {file:"绝对路径"}，返回 media.src 与 kind |
 | asset | {id,target:"cover"或"image:0"或"shot:0",file:"本地图像",expectedContent,renderId?} |
@@ -37,7 +37,7 @@ node /absolute/media-desk-package/scripts/media-desk.mjs commit --mode plugin --
 | voice-export | {home:"导出技能的配置根目录"} |
 | api | **仅 plugin 模式**：{path:"sessions"或其他现有 Host 路由,body?}，body 缺省 GET，否则 POST |
 
-ops 支持现有 add/update/delete_item、save_draft、update_production、schedule_item、set_status、add/update/delete_person、add/update/delete_angle、add/update/delete_style、set_style、add/update/delete_skill、add_metric、update_metric、delete_metric、add/update/delete_account 与 clear_samples。不要用原生专属 revise_production 操作；使用 revise。
+ops 支持现有 add/update/delete_item、save_draft、update_production、schedule_item、set_status、set_format、add/update/delete_person、add/update/delete_angle、add/update/delete_style、set_style、add/update/delete_skill、add_metric、update_metric、delete_metric、add/update/delete_account 与 clear_samples。`set_format` 的 `format` 为 `article` 或 `script`；`set_style` 的 `id` 可为风格 ID、`skill:<name>` 或 `null`。不要用原生专属 revise_production 操作；使用 revise。
 
 现有 Host 路由还提供 sessions/open、sessions/retry、chat/clear、produce（原生生产）、produce/cancel、produce/regen、produce/save、produce/reveal、native/retry、media/retry、notes/register、notes/relink、notes/language、notes/version、notes/resolve、notes/retry、notes/migrate、notes/migrations、notes/saves、media/saves、settings/test、style/extract、skills/export。Wiki 选题可用 GET wiki/overview、wiki/search 和 POST wiki/preview、wiki/work、wiki/attach、wiki/bundle、wiki/promote、wiki/outline、wiki/blog-entry。发起文字或生图任务前先核对用户本次授权。
 

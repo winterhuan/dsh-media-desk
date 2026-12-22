@@ -10,12 +10,31 @@ import { computeInsights, exportSkill } from './learn.js'
 import { saveProduction, resolveExportDir, defaultExportDir } from './export.js'
 import { publicSettings } from './settings.js'
 import { imageBuffer } from './images.js'
+import { imageTool } from './image-tool.js'
+import { findWikiWritingSkill, readWikiWritingSkills } from './wiki.js'
 
 const hash = value => createHash('sha256').update(JSON.stringify(value)).digest('hex')
 const fail = (message, status = 409) => Object.assign(new Error(message), { code: 'skill/invalid', status })
 const version = work => ({ revision: work.content.revision, sha256: work.content.sha256 })
 const assetAt = (production, target) => target === 'cover' ? production?.cover
   : /^(image|shot):\d+$/.test(target) ? production?.[target.startsWith('image:') ? 'images' : 'shots']?.[Number(target.split(':')[1])] : null
+
+const normalizeSourceEntry = row => {
+  if (!row || typeof row !== 'object' || Array.isArray(row)) return null
+  const keys = Object.keys(row).filter(key => row[key] !== undefined).sort()
+  return Object.fromEntries(keys.map(key => [key, row[key]]))
+}
+const canonicalSources = list => (Array.isArray(list) ? list : []).map(normalizeSourceEntry).filter(Boolean)
+const isInitialCaptureSource = row => row && typeof row === 'object'
+  && row.reference === undefined && row.title === undefined && row.date === undefined && row.limitations === undefined
+  && (typeof row.url === 'string' || typeof row.label === 'string')
+const sourcesMatch = (submitted, saved) => {
+  const a = canonicalSources(submitted)
+  const b = canonicalSources(saved)
+  if (JSON.stringify(a) === JSON.stringify(b)) return true
+  const filtered = b.filter(row => !isInitialCaptureSource(row))
+  return filtered.length !== b.length && JSON.stringify(a) === JSON.stringify(filtered)
+}
 
 /** Shared execution entry for a filesystem skill and authenticated Host requests. */
 export class SkillDesk {
@@ -27,13 +46,29 @@ export class SkillDesk {
   }
 
   async preferences(state, work) {
-    return { voice: state.voice ?? null, style: state.styles.find(row => row.id === (work?.styleId === undefined ? state.activeStyleId : work.styleId)) ?? null,
+    const selectedStyleId = work?.styleId === undefined ? state.activeStyleId : work.styleId
+    let style = state.styles.find(row => row.id === selectedStyleId) ?? null
+    if (!style && typeof selectedStyleId === 'string' && selectedStyleId.startsWith('skill:')) {
+      const wikiRoot = work?.content?.wikiRoot ?? this.store.notes?.wikiRoot
+      const wikiSkill = findWikiWritingSkill(await readWikiWritingSkills(wikiRoot), selectedStyleId)
+      if (wikiSkill) style = { ...wikiSkill, kind: 'wiki-skill' }
+    }
+    return { voice: state.voice ?? null, style,
       rules: state.skills.filter(row => !row.sample && ['active', 'exported'].includes(row.status)) }
   }
 
   async freeze(row, kind) {
     if (!row) return null
     if (row.preset) return { presetId: row.id, value: structuredClone(row) }
+    if (row.kind === 'wiki-skill' || (typeof row.id === 'string' && row.id.startsWith('skill:'))) {
+      return {
+        wikiSkillId: row.id,
+        skillName: row.skillName,
+        skillPath: row.skillPath,
+        checkerScript: row.checkerScript ?? null,
+        checklistPath: row.checklistPath ?? null,
+      }
+    }
     if (!row.content || row.content.status !== 'ready') throw fail('Register or repair the selected writing preference before production: ' + (row.id ?? kind))
     return this.store.notes.saveManagedSnapshot(row.content, kind === 'voice' ? 'personal-voice' : row.id, kind,
       await this.store.notes.readBytes(row.content))
@@ -43,6 +78,16 @@ export class SkillDesk {
     const load = async ref => {
       if (!ref) return null
       if (ref.presetId) return ref.value
+      if (ref.wikiSkillId) {
+        return {
+          id: ref.wikiSkillId,
+          kind: 'wiki-skill',
+          skillName: ref.skillName,
+          skillPath: ref.skillPath,
+          checkerScript: ref.checkerScript ?? null,
+          checklistPath: ref.checklistPath ?? null,
+        }
+      }
       const bytes = await this.store.notes.readBytes(ref)
       if (createHash('sha256').update(bytes).digest('hex') !== ref.sha256) throw fail('Frozen writing preference changed')
       return { id: ref.id, ...this.store.notes.parseManaged(bytes, ref, ref.id, ref.kind).value }
@@ -190,7 +235,7 @@ export class SkillDesk {
     validate()
     this.store.notes.assertExpected(state, args.expectedContent)
     if (!work?.body?.trim()) throw fail('Save a nonempty manuscript before completion', 400)
-    if (args.plan.title !== work.title || JSON.stringify(args.result.sources ?? []) !== JSON.stringify(work.noteMetadata?.sources ?? [])) throw fail('Saved title and sources must match completion metadata')
+    if (args.plan.title !== work.title || !sourcesMatch(args.result.sources ?? [], work.noteMetadata?.sources ?? [])) throw fail('Saved title and sources must match completion metadata')
     this.validator.validateResult({ kind: 'article', data }, { ...args.result, article: work.body })
     this.desk.producer.validatePlan(args.plan, { imageCount: 8, shotCount: 24, flexible: true })
     const plan = normalizePlan(args.plan, { imageCount: 8, shotCount: 24 }, work.title)
@@ -202,11 +247,17 @@ export class SkillDesk {
       const sameAttempt = previous?.fileRequestId === request.id
       const asset = (value, prior) => sameAttempt && prior?.prompt === value.prompt ? prior : { ...value, status: 'skipped', renderId: randomUUID() }
       const aiVersion = sameAttempt ? previous.aiVersion : await this.store.notes.saveSnapshot(target.content, target.id, await this.store.notes.readBytes(target.content))
+      const modelMeta = {
+        ...(current.requestedModel ? { requestedModel: current.requestedModel } : {}),
+        ...(current.actualModels ? { actualModels: current.actualModels } : {}),
+        ...(current.actualModels?.at(-1)?.model ? { engine: current.actualModels.at(-1).model } : {}),
+      }
       target.production = { title: plan.title, coverText: plan.coverText, facts: plan.facts, outline: plan.outline,
         characters: plan.characters, format: data.format, withImages: data.withImages, status: 'done', stage: 'done', current: true,
         startedAt: request.createdAt, finishedAt: new Date().toISOString(), attemptId: request.id, fileRequestId: request.id,
         article: target.body, aiVersion, acceptedSha256: expected.sha256, completionKey: resultKey,
         sources: args.result.sources ?? [], ruleChecks: args.result.ruleChecks ?? [], preferenceVersions: data.preferenceVersions,
+        ...modelMeta,
         cover: asset({ prompt: plan.cover }, previous?.cover),
         images: plan.images.map((row, i) => asset(row, previous?.images?.[i])),
         shots: plan.shots.map((row, i) => asset(row, previous?.shots?.[i])) }
@@ -229,8 +280,17 @@ export class SkillDesk {
     if (action === 'begin') return this.begin(args)
     if (action === 'commit') return this.commit(args)
     if (action === 'insights') return computeInsights(await this.store.read())
-    if (action === 'settings') return publicSettings(args.patch ? await this.desk.settings.update(args.patch) : await this.desk.settings.read())
-    if (action === 'manuscript') return this.store.manuscript(args)
+    if (action === 'settings') {
+      const toolAvailable = typeof this.desk.ctx?.get === 'function' && Boolean(imageTool(this.desk.ctx))
+      return publicSettings(args.patch ? await this.desk.settings.update(args.patch) : await this.desk.settings.read(), toolAvailable)
+    }
+    if (action === 'manuscript') {
+      const expected = args.expectedContent && typeof args.expectedContent === 'object' && !Array.isArray(args.expectedContent)
+        && Object.hasOwn(args.expectedContent, args.id)
+        ? args.expectedContent[args.id]
+        : args.expectedContent
+      return this.store.manuscript({ ...args, expectedContent: expected })
+    }
     if (action === 'undo') return { label: await this.store.undoLast(args.id) }
     if (action === 'validate') {
       const state = await this.store.read()
@@ -244,6 +304,13 @@ export class SkillDesk {
     if (action === 'ops') {
       if (!Array.isArray(args.operations) || !args.operations.length || args.operations.length > 24
         || args.operations.some(row => !row || typeof row !== 'object' || Array.isArray(row))) throw fail('Provide 1–24 operation objects', 400)
+      if (this.desk.nativeSessions) {
+        for (const op of args.operations) {
+          if (['add_skill', 'update_skill'].includes(op.op) && ['active', 'exported'].includes(op.status)) {
+            throw fail('Writing rules require user review and activation', 403)
+          }
+        }
+      }
       return this.store.mutate(args.label ?? 'Skill edit', draft => {
         for (const op of args.operations) if (op.id && draft.items.some(row => row.id === op.id)) {
           this.assertIdle(draft, op.id)

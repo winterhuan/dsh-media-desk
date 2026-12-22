@@ -66,7 +66,7 @@ export class NotesMigration {
   }
 
   /** Inspect only verified backup metadata; file contents and settings are never returned. */
-  async list() {
+  async list({ verify = false } = {}) {
     let names
     try { names = await readdir(this.root) } catch (error) { if (error.code === 'ENOENT') return []; throw error }
     const result = []
@@ -74,8 +74,10 @@ export class NotesMigration {
       if (!/^[a-f0-9-]{36}$/.test(id)) continue
       let backup
       try { backup = await this.load(id) } catch (error) { if (error.code === 'ENOENT') continue; throw error }
-      let verified = false, error
-      try { verified = await this.verify(backup) } catch (cause) { error = cause.message }
+      let verified = backup.verified === true, error
+      if (verify || backup.verified === undefined) {
+        try { verified = await this.verify(backup) } catch (cause) { verified = false; error = cause.message }
+      }
       result.push({ id, path: backup.path, createdAt: backup.createdAt, sourceHash: backup.sourceHash, packageVersion: backup.packageVersion, verified,
         fileCount: backup.entries.length, ...(error ? { error } : {}) })
     }
@@ -90,8 +92,16 @@ export class NotesMigration {
     const state = await readFile(this.store.file)
     const sourceHash = hash(state)
     if (this.store.diskHash !== sourceHash) throw failure(tr('已接受的数据在迁移准备期间变化，请重新读取'), 'notes/state-conflict')
-    const existing = reuse && (await this.list()).find(row => row.sourceHash === sourceHash && row.verified)
-    if (existing) return { ...await this.load(existing.id), original: JSON.parse(state) }
+    if (reuse) {
+      for (const row of await this.list()) {
+        if (row.sourceHash !== sourceHash || !row.verified) continue
+        const candidate = await this.load(row.id)
+        try {
+          await this.verify(candidate)
+          return { ...candidate, original: JSON.parse(state) }
+        } catch {}
+      }
+    }
     const id = randomUUID()
     const root = join(this.root, id)
     const path = join(root, 'backup')
@@ -134,8 +144,10 @@ export class NotesMigration {
     await writeFile(join(root, 'manifest.json'), JSON.stringify(manifest), { flag: 'wx', mode: 0o600 })
     const backup = { ...manifest, path }
     await this.verify(backup)
+    const verified = { ...manifest, verified: true }
+    await writeFileAtomic(join(root, 'manifest.json'), JSON.stringify(verified), { mode: 0o600, dirMode: 0o700 })
     if (hash(await readFile(this.store.file)) !== sourceHash) throw failure(tr('已接受的数据在迁移准备期间变化，请重新读取'), 'notes/state-conflict')
-    return { ...backup, original }
+    return { ...verified, path, original }
   }
 
   /**

@@ -40,4 +40,4 @@ description: Collect ideas and sources, research and write articles or spoken sc
 
 需要定位文件、读取登记信息或校验时使用同一 npm 包提供的 `media-desk read/validate`，用法及文件格式见 [runtime.md](references/runtime.md)。Agent 用已有文件工具直接修改，再校验并修复；CLI 不代写、不自动修复、不登记或接受成果。
 
-返回作品身份、当前文件、已完成环节和待审提案。校验通过只说明文件符合规则；尚未登记、缺来源、素材失败或界面未接续的事项分别说明。制作完成用 media_desk_complete 或执行适配的 commit source:file 接受实际文件；校验本身不登记完成。插件调度的图片由共用执行器生成，不为同一计划再次生图。
+返回作品身份、当前文件、已完成环节和待审提案。校验通过只说明文件符合规则；尚未登记、缺来源、素材失败或界面未接续的事项分别说明。制作完成用 media_desk_complete 或执行适配的 commit source:file 接受实际文件；`expectedContent` 传 `{workId:{revision,sha256}}`（从 read 返回的当前版本读取），校验本身不登记完成。插件调度的图片由共用执行器生成，不为同一计划再次生图；改用外置 image-generation 并由 asset 关联时，`begin` 必须显式传 `withImages: false`。ops 可用 `set_format` 切换 article/script，格式与校验细节见 [plugin-adapter.md](references/plugin-adapter.md)。

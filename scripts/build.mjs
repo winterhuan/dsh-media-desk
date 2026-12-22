@@ -1,12 +1,15 @@
 // 把 client/ 打包成 DSH 的 lazy CommonJS 模块：react 留给宿主提供，CSS 内联成字符串。
 import { build, context } from 'esbuild'
 import { readFile } from 'node:fs/promises'
+import { resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
 
+const root = fileURLToPath(new URL('../', import.meta.url))
 const pkg = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'))
 
 const options = {
-  entryPoints: ['client/index.jsx'],
-  outfile: 'dist/client.js',
+  entryPoints: [resolve(root, 'client/index.jsx')],
+  outfile: resolve(root, 'dist/client.js'),
   bundle: true,
   format: 'cjs',
   platform: 'browser',

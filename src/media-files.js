@@ -22,14 +22,19 @@ export class MediaFiles {
     const records = []
     for (const id of ids) {
       if (!/^[a-f0-9-]{36}$/.test(id)) continue
-      let bytes
-      try { bytes = await readFile(join(this.root, id, 'pending.json'), 'utf8') } catch (error) { if (error.code === 'ENOENT') continue; throw error }
-      const record = JSON.parse(bytes)
-      if (record.version !== 1 || record.id !== id || !/^[a-f0-9]{64}$/.test(record.sha256) || !['.png', '.jpg', '.jpeg', '.webp', '.gif'].includes(record.ext)
-        || typeof record.workId !== 'string' || typeof record.notesRoot !== 'string' || typeof record.target !== 'string'
-        || !/^assets\/[^/\\]+\/[^/\\]+$/.test(record.relativePath) || !record.relativePath.endsWith(record.ext)
-        || /[\u0000-\u001f]/.test(record.relativePath) || record.relativePath.split('/').some(part => part === '.' || part === '..')) throw failure('Invalid saved media record')
-      records.push(record)
+      try {
+        let bytes
+        try { bytes = await readFile(join(this.root, id, 'pending.json'), 'utf8') } catch (error) { if (error.code === 'ENOENT') continue; throw error }
+        const record = JSON.parse(bytes)
+        if (record.version !== 1 || record.id !== id || !/^[a-f0-9]{64}$/.test(record.sha256) || !['.png', '.jpg', '.jpeg', '.webp', '.gif'].includes(record.ext)
+          || typeof record.workId !== 'string' || typeof record.notesRoot !== 'string' || typeof record.target !== 'string'
+          || !/^assets\/[^/\\]+\/[^/\\]+$/.test(record.relativePath) || !record.relativePath.endsWith(record.ext)
+          || /[\u0000-\u001f]/.test(record.relativePath) || record.relativePath.split('/').some(part => part === '.' || part === '..')) throw failure('Invalid saved media record')
+        records.push(record)
+      } catch (error) {
+        if (error.code === 'ENOENT') continue
+        this.onError?.(error)
+      }
     }
     return records
   }
@@ -37,7 +42,7 @@ export class MediaFiles {
   /** List retained unaccepted saves, including candidates whose process ended before publication. */
   async saves() {
     const state = await this.store.read()
-    return (await this.records()).filter(row => !state.receipts?.some(receipt => receipt.resultKey === 'media:' + row.id))
+    return (await this.records()).filter(row => row.phase !== 'accepted' && !state.receipts?.some(receipt => receipt.resultKey === 'media:' + row.id))
       .map(row => ({ id: row.id, workId: row.workId, target: row.target, phase: row.phase, createdAt: row.createdAt }))
   }
 
@@ -96,7 +101,8 @@ export class MediaFiles {
       await this.store.notes.createDirectory(record.notesRoot, dirname(record.relativePath))
       try { await copyFile(join(this.root, id, 'candidate' + record.ext), target, constants.COPYFILE_EXCL) } catch (error) {
         if (error.code !== 'EEXIST') throw error
-        if ((await lstat(target)).isSymbolicLink() || fingerprint(await readFile(target)) !== record.sha256) throw failure('Notes media destination has changed')
+        const existing = await lstat(target)
+        if (existing.isSymbolicLink() || !existing.isFile() || fingerprint(await readFile(target)) !== record.sha256) throw failure('Notes media destination has changed')
       }
       record.phase = 'published'
       await writeFileAtomic(join(this.root, id, 'pending.json'), JSON.stringify(record), { mode: 0o600, dirMode: 0o700 })
@@ -126,10 +132,13 @@ export class MediaFiles {
 
   async finish(record, receipt, warnings = []) {
     record.phase = 'accepted'
+    let journalUpdated = true
     try { await writeFileAtomic(join(this.root, record.id, 'pending.json'), JSON.stringify(record), { mode: 0o600, dirMode: 0o700 }) }
-    catch (error) { warnings.push(error) }
-    try { await unlink(join(this.root, record.id, 'candidate' + record.ext)) }
-    catch (error) { if (error.code !== 'ENOENT') warnings.push(error) }
+    catch (error) { journalUpdated = false; warnings.push(error) }
+    if (journalUpdated) {
+      try { await unlink(join(this.root, record.id, 'candidate' + record.ext)) }
+      catch (error) { if (error.code !== 'ENOENT') warnings.push(error) }
+    }
     for (const error of warnings) this.onError?.(error)
     return { id: record.id, accepted: true, acceptance: receipt, workId: record.workId, language: record.language, attemptId: record.attemptId,
       ...(warnings.length ? { warnings: warnings.map(error => ({ code: error.code, message: error.message })) } : {}) }
@@ -192,21 +201,27 @@ export class MediaFiles {
     })
   }
 
+  async acceptedPath(reference) {
+    if (fingerprint(await this.store.notes.readBytes(reference, { binary: true })) !== reference.sha256) throw failure('Accepted media is missing or changed')
+    return join(reference.notesRoot, reference.relativePath)
+  }
+
   /** Resolve only an accepted, registered media identity; shared Notes neighbors remain inaccessible. */
   async resolve(id) {
-    const state = await this.store.read()
-    const retained = state.mediaReferences?.[id]
-    if (retained) {
-      if (fingerprint(await this.store.notes.readBytes(retained, { binary: true })) !== retained.sha256) throw failure('Accepted media is missing or changed')
-      return join(retained.notesRoot, retained.relativePath)
+    const cached = this.store.state?.mediaReferences?.[id]
+    if (cached) {
+      try { return await this.acceptedPath(cached) } catch {}
     }
-    for (const work of state.items) for (const language of [work, ...Object.values(work.otherLang ?? {})]) {
+    const state = await this.store.run(async () => {
+      await this.store.refresh()
+      return this.store.state
+    })
+    const retained = state?.mediaReferences?.[id]
+    if (retained) return this.acceptedPath(retained)
+    for (const work of state?.items ?? []) for (const language of [work, ...Object.values(work.otherLang ?? {})]) {
       for (const asset of [language.production?.cover, ...language.production?.images ?? [], ...language.production?.shots ?? []]) {
         if (asset?.media?.id !== id) continue
-        const reference = asset.media
-        const path = join(reference.notesRoot, reference.relativePath)
-        if (fingerprint(await this.store.notes.readBytes(reference, { binary: true })) !== reference.sha256) throw failure('Accepted media is missing or changed')
-        return path
+        return this.acceptedPath(asset.media)
       }
     }
     throw Object.assign(new Error('Media not found'), { status: 404 })

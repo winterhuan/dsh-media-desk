@@ -2,8 +2,8 @@
 import React from 'react'
 import { dispatchOps, openItem, useDesk } from './desk.js'
 import { lang, t, useLang } from './i18n.js'
-import { Stamp, useDayMap } from './stamps.jsx'
-import { IconButton } from './ui.jsx'
+import { Stamp, coverOf, useDayMap } from './stamps.jsx'
+import { Dialog, IconButton } from './ui.jsx'
 import { STATUS_LABEL, computeStreak, dayKey, displayItem, fmtDate, fmtTime, posterOf, relativeDay, unit } from './util.js'
 
 const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December']
@@ -31,10 +31,10 @@ function Thumb({ item }) {
   return <span className="md-cal-thumb">{poster ? <img src={poster} alt="" draggable={false} loading="lazy" /> : null}</span>
 }
 
-function Chip({ item }) {
+function Chip({ item, onOpen }) {
   const shown = displayItem(item)
   return (
-    <button type="button" className={`md-cal-chip status-${item.status}`} draggable title={`${fmtTime(item.scheduledAt)} ${shown.title}`} onDragStart={event => startDrag(event, item.id)} onClick={() => openItem(item.id)}>
+    <button type="button" className={`md-cal-chip status-${item.status}`} draggable title={`${fmtTime(item.scheduledAt)} ${shown.title}`} onDragStart={event => startDrag(event, item.id)} onClick={onOpen ?? (() => openItem(item.id))}>
       <Thumb item={item} />
       <span className="md-cal-chip-text"><time>{fmtTime(item.scheduledAt)}</time><span>{shown.title}</span></span>
     </button>
@@ -44,6 +44,7 @@ function Chip({ item }) {
 function Calendar({ items }) {
   const [cursor, setCursor] = React.useState(() => new Date(new Date().getFullYear(), new Date().getMonth(), 1))
   const [over, setOver] = React.useState(null)
+  const [moreDay, setMoreDay] = React.useState(null)
   const days = useDayMap()
   const y = cursor.getFullYear()
   const m = cursor.getMonth()
@@ -106,16 +107,25 @@ function Calendar({ items }) {
             >
               <div className="md-cal-cell-top">
                 <span className="md-cal-date">{date.getDate()}</span>
-                {ideas?.length || isToday ? <div className="md-cal-stamp"><Stamp list={ideas} today={isToday} label={t('{date}的灵感', { date: fmtDate(date) })} onOpen={() => openItem(ideas[0].id)} /></div> : null}
+                {ideas?.length || isToday ? <div className="md-cal-stamp"><Stamp list={ideas} today={isToday} label={t('{date}的灵感', { date: fmtDate(date) })} onOpen={() => { const cover = coverOf(ideas ?? []); if (cover) openItem(cover.id) }} /></div> : null}
               </div>
               <div className="md-cal-posts">
                 {posts.slice(0, 2).map(item => <Chip key={item.id} item={item} />)}
-                {posts.length > 2 ? <span className="md-cal-more">{t('还有 {n} 条', { n: posts.length - 2 })}</span> : null}
+                {posts.length > 2 ? <button type="button" className="md-cal-more" onClick={() => setMoreDay({ key, posts })}>{t('还有 {n} 条', { n: posts.length - 2 })}</button> : null}
               </div>
             </div>
           )
         })}
       </div>
+      {moreDay ? (
+        <Dialog title={t('{date} 的排期', { date: fmtDate(new Date(`${moreDay.key}T12:00:00`)) })} onClose={() => setMoreDay(null)} width={420}>
+          <div className="md-cal-day-list">
+            {moreDay.posts.map(item => (
+              <Chip key={item.id} item={item} onOpen={() => { setMoreDay(null); openItem(item.id) }} />
+            ))}
+          </div>
+        </Dialog>
+      ) : null}
     </section>
   )
 }
@@ -135,7 +145,7 @@ function TrayCard({ item }) {
 
 function Rail({ items }) {
   const [over, setOver] = React.useState(false)
-  const upcoming = items.filter(i => i.scheduledAt && i.status !== 'published' && new Date(i.scheduledAt) >= new Date()).sort((a, b) => Date.parse(a.scheduledAt) - Date.parse(b.scheduledAt))
+  const upcoming = items.filter(i => i.scheduledAt && !i.parentId && i.status !== 'published' && new Date(i.scheduledAt) >= new Date()).sort((a, b) => Date.parse(a.scheduledAt) - Date.parse(b.scheduledAt))
   const next = upcoming[0]
   const waiting = items.filter(i => !i.scheduledAt && !i.parentId && i.status !== 'published')
   const ready = waiting.filter(i => i.production?.status === 'done').sort((a, b) => Date.parse(b.production.finishedAt ?? b.createdAt) - Date.parse(a.production.finishedAt ?? a.createdAt))

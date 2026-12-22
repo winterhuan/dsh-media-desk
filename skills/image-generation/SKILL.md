@@ -9,9 +9,9 @@ description: Generate, edit and inspect raster images across projects, choosing 
 
 ## 选择渠道
 
-默认文字生图读取用户级 `~/.config/image-generation/.env` 中的 `IMAGE_URL` 和 `IMAGE_API_KEY`（设置 XDG_CONFIG_HOME 时使用该目录）。当前项目 `.env`、显式 `--dotenv` 和已导出的环境变量可覆盖默认值，通过本技能的 HTTP 脚本执行。用户本次指定或调用方已选定其他渠道时沿用其选择，不因另一个渠道可用而自动切换。
+默认文字生图读取用户级 `~/.config/image-generation/.env` 中的 `IMAGE_URL` 和 `IMAGE_API_KEY`（设置 XDG_CONFIG_HOME 时使用该目录）。当前项目 `.env`、显式 `--dotenv` 和已导出的环境变量可覆盖默认值，通过本技能的 HTTP 脚本执行。本地 `.env` 只写 `IMAGE_URL` 而不写 `IMAGE_API_KEY` 时会被拒绝，避免把项目地址与全局密钥混用；需要覆盖地址时在同一个 `.env` 中同时提供密钥，或显式传入 `--dotenv`。用户本次指定或调用方已选定其他渠道时沿用其选择，不因另一个渠道可用而自动切换。
 
-- 默认兼容 HTTP 图片服务：读取 [references/http.md](references/http.md)，使用本技能 `scripts/generate.mjs`。默认模型为 `gpt-image-2`，可用 `IMAGE_MODEL` 或 `--model` 指定；其他目录的环境文件用 `--dotenv` 传入。独立脚本仅依赖 Node >=22.19；整个技能目录可以单独复制使用。
+- 默认兼容 HTTP 图片服务：读取 [references/http.md](references/http.md)，使用本技能 `scripts/generate.mjs`。默认模型为 `gpt-image-2`，可用 `IMAGE_MODEL` 或 `--model` 指定；`IMAGE_SIZE`/`--size`、`IMAGE_QUALITY`/`--quality`、`IMAGE_PROTOCOL`/`--protocol` 选择尺寸、质量和协议（openai、bailian、wan，默认 openai）；其他目录的环境文件用 `--dotenv` 传入。独立脚本仅依赖 Node >=20.12（包 engines 声明 >=20，推荐 22.19+）；整个技能目录可以单独复制使用。
 - 用户指定 Codex 内置生成与编辑：使用实际可用的 `imagegen` 技能及其内置图像工具，遵循它的输入图片和输出文件规则。
 - 用户指定 Lupi：读取实际安装的 `lupi-imagegen`，使用它的配置、执行脚本和回执。不要将 Lupi 改成所有项目的默认值。
 - DSH 订阅工具：宿主通过 `scripts/dsh-tool.mjs` 调用公共工具注册和执行接口。只在实际注册并允许直接执行时可用；独立 Node 脚本不能替代订阅登录或 DSH 执行器。
@@ -26,7 +26,7 @@ description: Generate, edit and inspect raster images across projects, choosing 
 
 生成或编辑后查看实际图像，检查文字、主体、构图、尺寸和参考图保持要求。文件校验只识别图片字节和大小，不代替视觉检查。修订针对明确缺陷，报告实际模型、图像路径与未解决问题。
 
-凭据由所选渠道私有配置或环境提供，不进入提示词、技能正文、命令参数或业务导出。HTTP 和工具运行时保留取消信号、下载路径校验和有界请求；HTTP 对网络或服务错误最多内部重试一次，订阅工具不增加重试。结果不明时先核对已有请求，不重复整个任务。
+凭据由所选渠道私有配置或环境提供，不进入提示词、技能正文、命令参数或业务导出。HTTP 和工具运行时保留取消信号、下载路径校验和有界请求；HTTP 对网络或服务错误最多内部重试一次，下载网络/5xx 在下载阶段自行退避重试，不因图片 CDN 抖动重新提交付费生图；万相任务拿到 taskId 后不再重新提交，轮询限流会降频退避。订阅工具不增加重试。结果不明时先核对已有请求，不重复整个任务。
 
 ## 返回调用方
 

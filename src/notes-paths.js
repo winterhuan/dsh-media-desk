@@ -3,8 +3,6 @@ import { createHash } from 'node:crypto'
 import { lstatSync, readdirSync } from 'node:fs'
 import { basename, join } from 'node:path'
 
-/** Maximum recent history and undo entries; live references and conflicts retain their files. */
-export const HISTORY_LIMIT = 5
 /**
  * @param {string} id - Work or managed subject identity.
  * @returns {string} Relative internal history directory.
@@ -16,8 +14,10 @@ export const historyDirectory = id => `.media-desk/history/${encodeURIComponent(
  * @returns {string} Normalized bounded stem, with Untitled for an empty title.
  */
 export function readableName(title) {
-  return String(title ?? '').normalize('NFC').replace(/[\u0000-\u001f\\/:*?"<>|]/g, ' ')
-    .replace(/\s+/g, ' ').replace(/^[.\s]+|[.\s]+$/g, '').slice(0, 60) || 'Untitled'
+  const clean = String(title ?? '').normalize('NFC').replace(/[\u0000-\u001f\\/:*?"<>|]/g, ' ')
+    .replace(/\s+/g, ' ').replace(/^[.\s]+|[.\s]+$/g, '').slice(0, 60)
+  if (!clean) return 'Untitled'
+  return /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(clean) ? `_${clean}` : clean
 }
 
 /**
@@ -38,7 +38,7 @@ export function unusedPath(root, directory, name, ext, identity, reserved = []) 
   for (let index = 0; ; index++) {
     const path = `${directory}/${stem}${index ? '-' + short + (index > 1 ? '-' + index : '') : ''}${ext}`
     if (existing.includes(path.slice(directory.length + 1).normalize('NFC').toLowerCase())) continue
-    if (reserved.some(value => value.normalize('NFC').toLowerCase() === path.toLowerCase())) continue
+    if (reserved.some(value => value.normalize('NFC').toLowerCase() === path.normalize('NFC').toLowerCase())) continue
     try { lstatSync(join(root, path)) } catch (error) { if (error.code === 'ENOENT') return path; throw error }
   }
 }

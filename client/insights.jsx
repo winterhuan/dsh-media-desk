@@ -4,7 +4,7 @@ import { hasManuscriptEdits, hasMetricCounts, METRIC_COUNTS } from '../src/revie
 import { RuleEvidence } from './rules.jsx'
 import { actOnReview, dispatchOps, fetchWikiReviewHub, getDesk, ingestFeedbackText, learnSkills, openItem, readWikiReviewFile, setDesk, useDesk } from './desk.js'
 import { lang, plural, t, useLang } from './i18n.js'
-import { Icon, Segmented } from './ui.jsx'
+import { confirmAction, Icon, Segmented } from './ui.jsx'
 import { compact, dayKey, displayItem, fmtDate, platformChoices, posterOf } from './util.js'
 
 const clip = (text, n) => (text.length > n ? `${text.slice(0, n).trimEnd()}…` : text)
@@ -23,7 +23,7 @@ function niceMax(value) {
 
 function styleLabelOf(styleId, styles, wikiSkills = []) {
   if (!styleId) return null
-  if (styleId.startsWith('skill:')) return wikiSkills.find(row => row.id === styleId)?.name ?? styleId.slice('skill:'.length)
+  if (styleId.startsWith('skill:')) return wikiSkills.find(row => row.id === styleId || `skill:${row.skillName}` === styleId)?.name ?? styleId.slice('skill:'.length)
   return styles.find(row => row.id === styleId)?.name ?? null
 }
 
@@ -103,7 +103,11 @@ export function openFeedbackDialog({ items = [], item = null, metric = null } = 
         { name: 'shares', label: t('转发 / 分享（可选）'), type: 'number', min: 0 },
         { name: 'saves', label: t('收藏（可选）'), type: 'number', min: 0 },
       ],
-      onDelete: isEdit ? () => dispatchOps([{ op: 'delete_metric', id: metric.id }], { label: t('删除反馈记录'), throwOnError: true }) : undefined,
+      onDelete: isEdit ? () => confirmAction({
+        title: t('删除反馈记录'),
+        message: t('确定删除这条发布反馈记录？此操作不可撤销。'),
+        onConfirm: () => dispatchOps([{ op: 'delete_metric', id: metric.id }], { label: t('删除反馈记录'), throwOnError: true }),
+      }) : undefined,
       onSubmit: values => {
         const note = String(values.note ?? '').trim()
         const counts = Object.fromEntries(METRIC_COUNTS.map(key => [key, Number(values[key] || 0)]))
@@ -200,6 +204,7 @@ function TrendChart({ daily: rows, field }) {
         {daily.map((d, i) => (i % labelEvery === 0 ? <text key={d.date} x={x(i)} y={height - 6} textAnchor="middle" className="md-chart-axis">{Number(d.date.slice(5, 7))}/{Number(d.date.slice(8, 10))}</text> : null))}
         <path d={area} className="md-chart-area" />
         <path d={line} className="md-chart-line" pathLength="1" />
+        {daily.length === 1 ? <circle cx={x(0)} cy={y(daily[0].value)} r="4.5" className="md-chart-dot" /> : null}
         {point ? (
           <g>
             <line x1={x(hover)} x2={x(hover)} y1={pad.t} y2={height - pad.b} className="md-chart-cross" />
@@ -208,7 +213,7 @@ function TrendChart({ daily: rows, field }) {
         ) : null}
       </svg>
       {point ? (
-        <div className="md-chart-tip" style={{ left: Math.min(x(hover) + 12, width - 150), top: Math.max(y(point.value) - 56, 0) }}>
+        <div className="md-chart-tip" style={{ left: Math.max(0, Math.min(x(hover) + 12, width - 150)), top: Math.max(y(point.value) - 56, 0) }}>
           <small>{fmtDate(`${point.date}T12:00:00`)}</small>
           <b>{field === 'views' ? count(point.value, '1 播放', '{n} 播放') : count(point.value, '1 互动', '{n} 互动')}</b>
           {field === 'views' ? <small>{count(point.engaged, '1 互动', '{n} 互动')}</small> : null}
@@ -277,6 +282,9 @@ export function InsightsView() {
   const activeStyleId = useDesk(s => s.state.activeStyleId)
   const data = useDesk(s => s.state.insights)
   const [show, setShow] = React.useState('chart')
+  const [showAllReview, setShowAllReview] = React.useState(false)
+  const [showAllRules, setShowAllRules] = React.useState(false)
+  const [showAllFeedback, setShowAllFeedback] = React.useState(false)
   const [hub, setHub] = React.useState(null)
   const [hubError, setHubError] = React.useState(null)
   const [previewPath, setPreviewPath] = React.useState(null)
@@ -338,7 +346,10 @@ export function InsightsView() {
     })
     .filter(row => row.reasons.length)
     .sort((a, b) => (b.priority - a.priority) || String(b.item.createdAt || '').localeCompare(String(a.item.createdAt || '')))
-    .slice(0, 6)
+  const visibleReviewQueue = showAllReview ? reviewQueue : reviewQueue.slice(0, 6)
+  const visibleProposed = showAllRules ? proposed : proposed.slice(0, 5)
+  const feedbackRows = [...realMetrics].sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')))
+  const visibleFeedback = showAllFeedback ? feedbackRows : feedbackRows.slice(0, 20)
 
   const sortedTopics = [...(hub?.topics ?? [])].sort((a, b) => {
     if ((a.workCount === 0) !== (b.workCount === 0)) return a.workCount === 0 ? -1 : 1
@@ -397,7 +408,7 @@ export function InsightsView() {
               <span className="md-tile-meta">{t('无需等待流量，改稿后即可提炼')}</span>
             </header>
             <div className="md-review-list">
-              {reviewQueue.length ? reviewQueue.map(({ item, reasons, metricCount }) => {
+              {reviewQueue.length ? visibleReviewQueue.map(({ item, reasons, metricCount }) => {
                 const styleName = styleLabelOf(item.styleId === undefined ? activeStyleId : item.styleId, styles, wikiSkills)
                 return (
                   <div key={item.id} className="md-review-row">
@@ -420,6 +431,11 @@ export function InsightsView() {
               }) : (
                 <p className="md-muted">{t('完成一篇成稿或修改后，这里会出现可直接复盘与提炼规则的作品。')}</p>
               )}
+              {reviewQueue.length > 6 ? (
+                <button type="button" className="md-link-btn" aria-expanded={showAllReview} onClick={() => setShowAllReview(value => !value)}>
+                  {showAllReview ? t('收起') : t('展开全部（{n}）', { n: reviewQueue.length })}
+                </button>
+              ) : null}
             </div>
           </section>
 
@@ -430,14 +446,30 @@ export function InsightsView() {
               <button type="button" className="md-pill is-small" onClick={() => learnSkills({ scope: 'periodic' })}><Icon name="spark" size={13} />{t('提炼规则')}</button>
             </header>
             <div className="md-i-advice-list">
-              {proposed.length ? proposed.slice(0, 5).map(skill => (
-                <div key={skill.id} className="md-i-tip">
-                  <strong>{skill.name}</strong>
-                  <p>{skill.rule}</p>
-                  <RuleEvidence skill={skill} skills={skills} />
-                  <button type="button" className="md-pill is-small" onClick={() => dispatchOps([{ op: 'update_skill', id: skill.id, status: 'active' }], { label: t('启用规则「{name}」', { name: skill.name }) })}>{t('写进规则')}</button>
-                </div>
-              )) : <p className="md-muted">{t('点「发起阶段复盘」或在单篇作品中点「复盘提炼」，从改稿与读者反馈里沉淀可复用规则。')}</p>}
+              {proposed.length ? visibleProposed.map(skill => {
+                const unavailable = Boolean(skill.content && skill.content.status !== 'ready')
+                return (
+                  <div key={skill.id} className="md-i-tip">
+                    <strong>{skill.name}</strong>
+                    <p>{skill.rule}</p>
+                    {unavailable ? <p className="md-setup-note is-error" role="alert">{skill.content.error || t('规则文件尚不可用，请修复并刷新后启用')}</p> : null}
+                    <RuleEvidence skill={skill} skills={skills} />
+                    <div className="md-i-tip-actions">
+                      <button type="button" className="md-pill is-small" disabled={unavailable} onClick={() => dispatchOps([{ op: 'update_skill', id: skill.id, status: 'active' }], { label: t('启用规则「{name}」', { name: skill.name }) })}>{t('写进规则')}</button>
+                      <button type="button" className="md-pill is-small" onClick={() => confirmAction({
+                        title: t('拒绝规则提案'),
+                        message: t('确定拒绝并删除规则「{name}」？', { name: skill.name }),
+                        onConfirm: () => dispatchOps([{ op: 'delete_skill', id: skill.id }], { label: t('删除规则「{name}」', { name: skill.name }), throwOnError: true }),
+                      })}>{t('拒绝')}</button>
+                    </div>
+                  </div>
+                )
+              }) : <p className="md-muted">{t('点「发起阶段复盘」或在单篇作品中点「复盘提炼」，从改稿与读者反馈里沉淀可复用规则。')}</p>}
+              {proposed.length > 5 ? (
+                <button type="button" className="md-link-btn" aria-expanded={showAllRules} onClick={() => setShowAllRules(value => !value)}>
+                  {showAllRules ? t('收起') : t('展开全部（{n}）', { n: proposed.length })}
+                </button>
+              ) : null}
             </div>
           </section>
         </div>
@@ -538,9 +570,7 @@ export function InsightsView() {
               <button type="button" className="md-btn is-small" onClick={() => openFeedbackDialog({ items })}>{t('新增')}</button>
             </header>
             <div className="md-review-list">
-              {realMetrics.length ? [...realMetrics]
-                .sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')))
-                .slice(0, 20)
+              {feedbackRows.length ? visibleFeedback
                 .map(row => {
                   const linked = row.itemId ? items.find(item => item.id === row.itemId) : null
                   const stats = [
@@ -572,6 +602,11 @@ export function InsightsView() {
                 }) : (
                   <p className="md-muted">{t('还没有发布反馈记录。发布后点「记录反馈」或直接粘贴后台数据与评论摘录，助手会自动匹配作品并记下读者问题。')}</p>
                 )}
+              {feedbackRows.length > 20 ? (
+                <button type="button" className="md-link-btn" aria-expanded={showAllFeedback} onClick={() => setShowAllFeedback(value => !value)}>
+                  {showAllFeedback ? t('收起') : t('展开全部（{n}）', { n: feedbackRows.length })}
+                </button>
+              ) : null}
             </div>
           </section>
         </div>

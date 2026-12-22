@@ -50,11 +50,16 @@ export function currentVersion() {
   }
 }
 
-async function fetchVersion(url, fetchImpl) {
+async function fetchVersion(url, fetchImpl, signal) {
   const abort = new AbortController()
   const timer = setTimeout(() => abort.abort(), FETCH_TIMEOUT_MS)
+  const forward = () => abort.abort(signal?.reason)
+  if (signal) {
+    if (signal.aborted) abort.abort(signal.reason)
+    else signal.addEventListener('abort', forward, { once: true })
+  }
   try {
-    const res = await fetchImpl(url, { signal: abort.signal, headers: { accept: 'application/vnd.github.raw+json' } })
+    const res = await fetchImpl(url, { signal: abort.signal, headers: { accept: 'application/vnd.github.raw+json', 'user-agent': 'dsh-media-desk' } })
     if (!res.ok) return null
     const body = await res.json()
     const versions = body?.plugins?.find(plugin => plugin.name === '@winterhuan/dsh-media-desk')?.versions
@@ -65,6 +70,7 @@ async function fetchVersion(url, fetchImpl) {
     return null
   } finally {
     clearTimeout(timer)
+    signal?.removeEventListener('abort', forward)
   }
 }
 
@@ -72,7 +78,7 @@ async function fetchVersion(url, fetchImpl) {
  * 版本检查器。read() 给出 { current, latest, updateAvailable, failed, checkedAt, ready }。
  * 固定 Git 发布索引的两个地址依次试，先成功的算数；同一时刻只发一轮请求。
  */
-export function createVersionCheck({ fetchImpl = fetch, now = Date.now } = {}) {
+export function createVersionCheck({ fetchImpl = fetch, now = Date.now, signal } = {}) {
   const current = currentVersion()
   let latest = null
   let failed = false
@@ -95,7 +101,8 @@ export function createVersionCheck({ fetchImpl = fetch, now = Date.now } = {}) {
   async function refresh() {
     let value = null
     for (const url of VERSION_URLS) {
-      value = await fetchVersion(url, fetchImpl)
+      if (signal?.aborted) break
+      value = await fetchVersion(url, fetchImpl, signal)
       if (value !== null) break
     }
     failed = value === null

@@ -1,6 +1,6 @@
 # 文件读取与校验
 
-`media-desk` CLI 与插件由同一个 npm 包 `@winterhuan/dsh-media-desk` 提供，复用 Notes 文件解析和校验。Agent 用文件工具直接读写正文、材料、文风和规则文件；CLI 只读取登记信息与当前字节，报告身份、格式和指纹，不保存、登记、修复、生成快照或接受成果。
+`media-desk` CLI 与插件由同一个 npm 包 `@winterhuan/dsh-media-desk` 提供，复用 Notes 文件解析和校验。Agent 用文件工具直接读写正文、材料、文风和规则文件；CLI 只读取登记信息与当前字节，报告身份、格式和指纹，不保存、登记、修复、生成快照或接受成果。需要 Node >=20.12（包 `engines` 声明 `>=20`，推荐 22.19+）。
 
 ## 命令
 
@@ -9,12 +9,13 @@
 ```sh
 node scripts/media-desk-read.mjs --help
 node scripts/media-desk-read.mjs read --kind work --id <work-id>
+node scripts/media-desk-read.mjs read --kind works --summary
 node scripts/media-desk-read.mjs read --kind preferences
 node scripts/media-desk-read.mjs read --file /absolute/wiki/notes/works/article.md
 node scripts/media-desk-read.mjs validate --file /absolute/wiki/notes/works/article.md
 ```
 
-`read` 支持 works、work、preferences、materials、metrics、people。作品读取返回当前文件、实际 sha256、登记版本与是否已变化，并读取已有固定 AI 原稿。偏好读取保留已登记的启用状态，也读取目录中的有效待审提案，未登记的提案返回 registered:false 和 status:proposed。ruleFileIssues 列出无效文件、身份冲突和精确重复的路径与原因。`--file` 也可检查尚未登记的内容文件；校验不会写入登记数据。
+`read` 支持 works、work、preferences、materials、metrics、people。作品读取返回当前文件、实际 sha256、登记版本与是否已变化，并读取已有固定 AI 原稿；历史原稿缺失或损坏时在 `historyError` 中降级说明，不中断整体读取。`--summary` 让 works 列表只返回轻量元数据（id、状态、文件、有效性和 sha256 等），不展开全文；读取结果附带 `stateExists` 标识数据目录是否已有 state.json。偏好读取保留已登记的启用状态，也读取目录中的有效待审提案，未登记的提案返回 registered:false 和 status:proposed。ruleFileIssues 列出无效文件、身份冲突和精确重复的路径与原因。`--file` 也可检查尚未登记的内容文件；校验不会写入登记数据。路径比较使用 realpath 归一化，macOS `/var` 与 `/private/var` 或软链 Wiki 不会被误判；路径必须位于配置或登记的 Notes 目录内。
 
 `validate --sha256 <读取时的指纹>` 可检查文件是否已变化；这是修改前的辅助检查，不是编辑锁。修改后不继续用旧指纹校验新正文。文件或指纹无效时退出码为 1；CLI 不自动改文件。
 

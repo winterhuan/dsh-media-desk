@@ -1,12 +1,12 @@
 /** The official conversation factory renders tool cards, approval, questions and native input. */
 import React from 'react'
-import { openNativeSession, newNativeConversation, retryNativeSession, report, setDesk, useDesk } from './desk.js'
+import { openNativeSession, newNativeConversation, retryNativeSession, report, setDesk, toast, useDesk } from './desk.js'
 import { t } from './i18n.js'
 import { NativeSessionButton } from './native-session.jsx'
-import { IconButton } from './ui.jsx'
+import { confirmAction, IconButton } from './ui.jsx'
 
 /** Bind one ordinary Session reference for the visible work/global panel. */
-export function ChatPanel({ itemId = null, head, top, retainSession, SessionProvider, renderSlot, initializeDraft }) {
+export function ChatPanel({ itemId = null, head, top, suggestions = [], retainSession, SessionProvider, renderSlot, initializeDraft }) {
   const [binding, setBinding] = React.useState(null)
   const [error, setError] = React.useState(null)
   const referenceRef = React.useRef(null)
@@ -31,7 +31,21 @@ export function ChatPanel({ itemId = null, head, top, retainSession, SessionProv
     if (!quote || !binding || binding.itemId !== itemId || itemId === null) return
     const selection = quote.version ? `\n[Media Desk selection: ${JSON.stringify({ [itemId]: { revision: quote.version.revision, sha256: quote.version.sha256 } })}]` : ''
     const text = (quote.text ? `${quote.label}:\n${quote.text}` : quote.label) + selection
-    if (initializeDraft(binding.reference, text) === 'applied') setDesk({ chatQuote: null })
+    const settle = (result) => {
+      setDesk({ chatQuote: null })
+      if (result !== 'applied') toast(t('引用内容未能填入输入框，请手动粘贴'), { error: true })
+    }
+    try {
+      const result = initializeDraft(binding.reference, text)
+      if (result && typeof result.then === 'function') {
+        result.then(settle).catch((error) => { setDesk({ chatQuote: null }); report(error) })
+      } else {
+        settle(result)
+      }
+    } catch (error) {
+      setDesk({ chatQuote: null })
+      report(error)
+    }
   }, [binding, quote, itemId, initializeDraft])
   const restart = async (retry = false) => {
     const token = ++generation.current
@@ -52,10 +66,38 @@ export function ChatPanel({ itemId = null, head, top, retainSession, SessionProv
     }
     finally { if (generation.current === token) setRestarting(false) }
   }
+  const confirmNewConversation = () => confirmAction({
+    title: t('开始新对话'),
+    message: t('当前对话会保留在历史记录中，新对话不会继承上下文。'),
+    confirmLabel: t('开始新对话'),
+    onConfirm: () => restart(false),
+  })
   return <div className="md-chat">
-    <header className="md-dock-head">{head}<IconButton icon="refresh" label={t('开始新对话')} disabled={restarting} onClick={() => restart()} /></header>
+    <header className="md-dock-head">{head}<IconButton icon="refresh" label={t('开始新对话')} disabled={restarting} onClick={confirmNewConversation} /></header>
     {top}
-    {error ? <div role="status"><p className="md-msg-error">{error.message}</p>{error.canRetry ? <button type="button" className="md-btn is-small" disabled={restarting} onClick={() => restart(true)}>{t('重试建立关联')}</button> : null}{['association/preset-changed', 'association/workspace-changed'].includes(error.code) ? <button type="button" className="md-btn is-small" disabled={restarting} onClick={() => restart(false)}>{t('开始新对话')}</button> : null}</div> : binding?.itemId === itemId ? <SessionProvider session={binding.reference}>{renderSlot('media-desk.conversation', {})}</SessionProvider> : <div className="md-loading" aria-busy="true" />}
+    {suggestions?.length ? (
+      <div className="md-chat-suggestions" aria-label={t('快捷建议')}>
+        {suggestions.map(text => (
+          <button
+            type="button"
+            key={text}
+            className="md-wiki-chip"
+            disabled={!binding || binding.itemId !== itemId}
+            onClick={() => {
+              if (!binding || binding.itemId !== itemId) return
+              try {
+                const result = initializeDraft(binding.reference, text)
+                if (result && typeof result.then === 'function') result.catch(error => report(error))
+                else if (result !== 'applied') toast(t('快捷建议未能填入输入框，请手动输入'), { error: true })
+              } catch (error) {
+                report(error)
+              }
+            }}
+          >{text}</button>
+        ))}
+      </div>
+    ) : null}
+    {error ? <div role="status"><p className="md-msg-error">{error.message}</p>{error.canRetry ? <button type="button" className="md-btn is-small" disabled={restarting} onClick={() => restart(true)}>{t('重试建立关联')}</button> : null}{['association/preset-changed', 'association/workspace-changed'].includes(error.code) ? <button type="button" className="md-btn is-small" disabled={restarting} onClick={confirmNewConversation}>{t('开始新对话')}</button> : null}</div> : binding?.itemId === itemId ? <SessionProvider session={binding.reference}>{renderSlot('media-desk.conversation', {})}</SessionProvider> : <div className="md-loading" aria-busy="true" />}
   </div>
 }
 

@@ -1,7 +1,7 @@
 /** Offline maintenance: preserve a verified backup before moving registered files and their references. */
 import { createHash } from 'node:crypto'
 import { lstat, readFile, readdir, rename, rmdir, writeFile } from 'node:fs/promises'
-import { basename, dirname, join, resolve } from 'node:path'
+import { basename, dirname, join, relative, resolve, sep } from 'node:path'
 import { Store } from '../src/store.js'
 import { Notes } from '../src/notes.js'
 import { WriteOwner } from '../src/write-owner.js'
@@ -12,10 +12,6 @@ import { writeFileAtomic } from '@deepseek-ai/dsh-atomic-write'
 const [home, wiki] = process.argv.slice(2)
 if (!home || !wiki) throw new Error('Usage: node scripts/organize-notes.mjs <DSH_HOME> <WIKI_PATH>; stop DSH first')
 const owner = new WriteOwner(join(resolve(home), 'media-desk'), resolve(wiki))
-await owner.acquire()
-const store = new Store(owner.dataRoot, owner)
-store.notes = new Notes(owner)
-await store.notes.init()
 
 async function files(directory) {
   let entries
@@ -29,28 +25,34 @@ async function files(directory) {
   return result
 }
 
-const hash = bytes => createHash('sha256').update(bytes).digest('hex')
-const moves = new Map()
-const reserve = new Map()
-function addMove(root, oldPath, newPath) {
-  if (oldPath === newPath) return
-  moves.set(join(root, oldPath), { notesRoot: root, oldPath, newPath })
-  reserve.set(root, [...reserve.get(root) ?? [], newPath])
-}
-function remap(value) {
-  if (!value || typeof value !== 'object') return
-  if (typeof value.notesRoot === 'string' && typeof value.relativePath === 'string') {
-    const move = moves.get(join(value.notesRoot, value.relativePath))
-    if (move) value.relativePath = move.newPath
-  }
-  if (value.resolutions && value.files?.length) {
-    const root = value.files[0].after.notesRoot
-    value.resolutions = Object.fromEntries(Object.entries(value.resolutions).map(([path, resolution]) => [moves.get(join(root, path))?.newPath ?? path, resolution]))
-  }
-  for (const child of Object.values(value)) remap(child)
-}
+const toPosix = path => path.split(sep).join('/')
 
 try {
+  await owner.acquire()
+  const store = new Store(owner.dataRoot, owner)
+  store.notes = new Notes(owner)
+  await store.notes.init()
+  const hash = bytes => createHash('sha256').update(bytes).digest('hex')
+  const moves = new Map()
+  const reserve = new Map()
+  function addMove(root, oldPath, newPath) {
+    if (oldPath === newPath) return
+    moves.set(join(root, oldPath), { notesRoot: root, oldPath, newPath })
+    reserve.set(root, [...reserve.get(root) ?? [], newPath])
+  }
+  function remap(value) {
+    if (!value || typeof value !== 'object') return
+    if (typeof value.notesRoot === 'string' && typeof value.relativePath === 'string') {
+      const move = moves.get(join(value.notesRoot, value.relativePath))
+      if (move) value.relativePath = move.newPath
+    }
+    if (value.resolutions && value.files?.length) {
+      const root = value.files[0].after.notesRoot
+      value.resolutions = Object.fromEntries(Object.entries(value.resolutions).map(([path, resolution]) => [moves.get(join(root, path))?.newPath ?? path, resolution]))
+    }
+    for (const child of Object.values(value)) remap(child)
+  }
+
   const state = await store.read()
   if (state.nativeRequests?.some(row => ['pending', 'queued', 'running', 'waiting', 'candidate'].includes(row.status))
     || state.items.some(item => item.production?.status === 'running')) throw new Error('Stop active production before organizing Notes')
@@ -63,12 +65,12 @@ try {
     addMove(reference.notesRoot, reference.relativePath, path)
   }
   for (const root of store.notes.roots) for (const path of await files(join(root, 'history'))) {
-    const oldPath = path.slice(root.length + 1)
+    const oldPath = toPosix(relative(root, path))
     const hidden = '.media-desk/' + oldPath
     const next = unusedPath(root, dirname(hidden), basename(hidden, '.md'), '.md', oldPath, reserve.get(root))
     addMove(root, oldPath, next)
   }
-  const mediaRecords = (await files(join(store.root, 'media-writes'))).filter(path => path.endsWith('/pending.json'))
+  const mediaRecords = (await files(join(store.root, 'media-writes'))).filter(path => basename(path) === 'pending.json')
   for (const path of mediaRecords) {
     const record = JSON.parse(await readFile(path, 'utf8'))
     if (!state.mediaReferences?.[record.id]) continue
@@ -81,7 +83,7 @@ try {
     const next = unusedPath(record.notesRoot, `assets/${folder}`, name, record.ext, record.id, reserve.get(record.notesRoot))
     addMove(record.notesRoot, record.relativePath, next)
   }
-  const jsonFiles = (await files(store.root)).filter(path => path.endsWith('.json') && !path.includes('/notes-migrations/'))
+  const jsonFiles = (await files(store.root)).filter(path => path.endsWith('.json') && !toPosix(path).includes('/notes-migrations/'))
   const documents = new Map()
   const originals = new Map()
   for (const path of jsonFiles) {
@@ -105,6 +107,7 @@ try {
   await writeFile(join(dirname(backup.path), 'organization.json'), JSON.stringify([...moves.values()], null, 2), { flag: 'wx', mode: 0o600 })
   const moved = []
   const rewritten = []
+  let current
   try {
     for (const move of moves.values()) {
       const source = join(move.notesRoot, move.oldPath)
@@ -118,8 +121,21 @@ try {
       await writeFileAtomic(path, JSON.stringify(value), { mode: 0o600 })
       rewritten.push(path)
     }
+    await store.refresh()
+    await store.writes.load()
+    await store.read()
+    for (const record of store.writes.records) await store.writes.save(record)
+    current = await store.read()
+    for (const reference of Object.values(current.mediaReferences ?? {})) {
+      if (hash(await store.notes.readBytes(reference, { binary: true })) !== reference.sha256) throw new Error('Media verification failed')
+    }
+    await pruneNotesHistory(store)
+    current = await store.read()
   } catch (error) {
     const failures = [error]
+    for (const path of rewritten.reverse()) {
+      try { await writeFileAtomic(path, originals.get(path), { mode: 0o600 }) } catch (cause) { failures.push(cause) }
+    }
     for (const move of moved.reverse()) {
       try {
         const source = join(move.notesRoot, move.oldPath)
@@ -127,19 +143,7 @@ try {
         await rename(join(move.notesRoot, move.newPath), source)
       } catch (cause) { failures.push(cause) }
     }
-    for (const path of rewritten.reverse()) {
-      try { await writeFileAtomic(path, originals.get(path), { mode: 0o600 }) } catch (cause) { failures.push(cause) }
-    }
     throw new AggregateError(failures, 'Notes organization failed; verified backup: ' + backup.path)
-  }
-  await store.refresh()
-  await store.writes.load()
-  await store.read()
-  for (const record of store.writes.records) await store.writes.save(record)
-  await pruneNotesHistory(store)
-  const current = await store.read()
-  for (const reference of Object.values(current.mediaReferences ?? {})) {
-    if (hash(await store.notes.readBytes(reference, { binary: true })) !== reference.sha256) throw new Error('Media verification failed')
   }
   for (const root of store.notes.roots) for (const directory of [join(root, 'history'), ...new Set([...moves.values()].filter(move => move.notesRoot === root).map(move => dirname(join(root, move.oldPath))))].sort((a, b) => b.length - a.length)) {
     try { await rmdir(directory) } catch (error) { if (!['ENOENT', 'ENOTEMPTY'].includes(error.code)) throw error }

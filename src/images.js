@@ -3,7 +3,12 @@ import { generateImage as generate, imageBuffer as validate } from '../skills/im
 import { tr } from './i18n.js'
 
 /** Generate through the global skill runtime while preserving Media Desk diagnostics. */
-export function generateImage(image, prompt, options = {}) { return generate(image, prompt, { ...options, translate: tr }) }
+export function generateImage(image, prompt, options = {}) {
+  const effective = options.kind === 'shot' && typeof image?.shotSize === 'string' && image.shotSize.trim()
+    ? { ...image, size: image.shotSize.trim() }
+    : image
+  return generate(effective, prompt, { ...options, translate: tr })
+}
 /** Validate incoming image bytes before Media Desk registers them. */
 export function imageBuffer(buffer) { return validate(buffer, tr) }
 /** Resolve image response paths using the shared transport implementation. */

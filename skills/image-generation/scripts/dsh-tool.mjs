@@ -1,7 +1,7 @@
 /** DSH public-tool adapter for the global image skill; registration and executor policy remain host-owned. */
 import { randomUUID } from 'node:crypto'
 import { open, realpath } from 'node:fs/promises'
-import { isAbsolute, join, relative } from 'node:path'
+import { delimiter, isAbsolute, join, relative, resolve } from 'node:path'
 import { imageBuffer } from './http.mjs'
 import { homedir } from 'node:os'
 const text = (value, vars) => vars ? value.replace(/\{(\w+)\}/g, (match, key) => String(vars[key] ?? match)) : value
@@ -30,13 +30,24 @@ export function imageTool(ctx) {
   return null
 }
 
-/** 只导入订阅插件生图目录下的普通图片，不把工具返回的任意路径变成文件读取接口。 */
+function allowedRoots(home) {
+  const extra = String(process.env.IMAGE_TOOL_ALLOWED_DIRS ?? '').split(delimiter).map(value => value.trim()).filter(Boolean)
+  return [join(home, 'plugins', 'subscriptions', 'images'), ...extra.map(value => resolve(value))]
+}
+
+/** 只导入订阅插件生图目录（及显式允许的目录）下的普通图片，不把工具返回的任意路径变成文件读取接口。 */
 async function readGeneratedImage(path, signal, home, tr) {
   if (typeof path !== 'string' || !isAbsolute(path)) throw new Error(tr('生图工具返回的图片路径无效'))
-  const root = await realpath(join(home, 'plugins', 'subscriptions', 'images'))
   const file = await realpath(path)
-  const rel = relative(root, file)
-  if (!rel || rel === '..' || rel.startsWith('../') || rel.startsWith('..\\') || isAbsolute(rel)) throw new Error(tr('生图工具返回的图片路径无效'))
+  const roots = []
+  for (const candidate of allowedRoots(home)) {
+    try { roots.push(await realpath(candidate)) } catch (error) { if (error.code !== 'ENOENT') throw error }
+  }
+  const inside = roots.some(root => {
+    const rel = relative(root, file)
+    return rel && rel !== '..' && !rel.startsWith('..' + (process.platform === 'win32' ? '\\' : '/')) && !rel.startsWith('../') && !rel.startsWith('..\\') && !isAbsolute(rel)
+  })
+  if (!inside) throw new Error(tr('生图工具返回的图片路径无效'))
   const handle = await open(file, 'r')
   try {
     const info = await handle.stat()
@@ -59,7 +70,7 @@ async function readGeneratedImage(path, signal, home, tr) {
   }
 }
 
-export async function generateToolImage(ctx, image, prompt, { signal, home = process.env.DSH_HOME ?? join(homedir(), '.dsh'), translate: tr = text } = {}) {
+export async function generateToolImage(ctx, image, prompt, { signal, home = process.env.DSH_HOME || join(homedir(), '.dsh'), translate: tr = text } = {}) {
   try {
     const selected = imageTool(ctx)
     if (!selected) throw new Error(tr('未找到订阅生图工具，或默认执行器不支持直接调用；请检查插件和执行器后刷新工作台'))

@@ -3,9 +3,16 @@ import { readFile, readdir } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
 
+const PROFILE_PORTS = { web: 3080, student: 3082, superagent: 3088 }
+
 async function optionalJson(file) {
   try { return JSON.parse((await readFile(file, 'utf8')).replace(/^\uFEFF/, '')) }
   catch (error) { if (error.code === 'ENOENT') return null; throw error }
+}
+
+async function mediaDeskInstalled(root, profile) {
+  const pkg = await optionalJson(join(root, 'profiles', profile, 'package.json'))
+  return Boolean(pkg?.dependencies?.['@winterhuan/dsh-media-desk'] || pkg?.dependencies?.['dsh-media-desk'])
 }
 
 /** @param {string} file - Service log. @param {string} [base] - Required origin. @returns {Promise<string|null>} Last matching login URL. */
@@ -38,8 +45,7 @@ export async function resolveHostTarget(values, { platform = process.platform, r
     const targets = []
     for (const profile of profiles) {
       if (!/^[\w-]+$/.test(profile)) throw new Error('Invalid profile in Windows service configuration')
-      const pkg = await optionalJson(join(root, 'profiles', profile, 'package.json'))
-      if (!pkg?.dependencies?.['@winterhuan/dsh-media-desk'] && !pkg?.dependencies?.['dsh-media-desk']) continue
+      if (!await mediaDeskInstalled(root, profile)) continue
       const record = await optionalJson(join(root, 'services', `windows-${profile}.json`))
       if (!record || record.profile !== profile || !Number.isInteger(record.port) || record.port < 1 || record.port > 65535) continue
       const origin = `http://127.0.0.1:${record.port}`
@@ -50,7 +56,23 @@ export async function resolveHostTarget(values, { platform = process.platform, r
     if (base && !values.profile) return { base, logFile }
     throw new Error('No managed Media Desk service found; start its profile with dsh-sre, or set --url and --login-log. Offline use requires --mode standalone')
   }
-  if (values.profile && values.profile !== 'media') throw new Error('Use --url and --login-log for a custom profile on this platform')
+  // macOS and Linux: unified service configuration first, legacy independent media service as fallback.
+  let config = null
+  try { config = await optionalJson(join(root, 'services/config.json')) } catch { config = null }
+  const profiles = values.profile ? [values.profile] : Array.isArray(config?.dailyProfiles) ? config.dailyProfiles : []
+  const targets = []
+  for (const profile of profiles) {
+    if (typeof profile !== 'string' || !/^[\w-]+$/.test(profile)) throw new Error('Invalid profile in service configuration')
+    if (!await mediaDeskInstalled(root, profile)) continue
+    const configured = config?.ports?.[profile]
+    const port = Number.isInteger(configured) && configured >= 1 && configured <= 65535 ? configured : (PROFILE_PORTS[profile] ?? 3080)
+    const origin = `http://127.0.0.1:${port}`
+    if (!base || origin === base) targets.push({ base: origin, logFile: logFile ?? join(root, 'logs', `dsh-${profile}.log`) })
+  }
+  if (targets.length > 1) throw new Error('Multiple Media Desk services found; select --profile or --url with --login-log')
+  if (targets.length === 1) return targets[0]
+  if (base && !values.profile) return { base, logFile }
+  if (values.profile && values.profile !== 'media') throw new Error('No managed Media Desk service found; start its profile with dsh-sre, or set --url and --login-log. Offline use requires --mode standalone')
   base ??= 'http://127.0.0.1:3085'
   if (logFile || base !== 'http://127.0.0.1:3085') return { base, logFile }
   const directory = join(root, 'installations/dsh-media/.artifacts')

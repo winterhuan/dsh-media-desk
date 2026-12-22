@@ -314,7 +314,7 @@ test('deriveWikiLinks、composeWikiArtifactBody 与 buildBlogPublicationEntry �
     tags: ['AI', '知识管理'],
     body: '这是一篇经过完整审阅与事实核查的正式文章。'.repeat(20),
     content: { relativePath: 'works/Wiki Creative Loop.md' },
-    production: { cover: { mediaId: 'm1' } },
+    production: { cover: { status: 'done', media: { id: 'm1', relativePath: 'assets/Wiki Creative Loop/cover.jpg' } } },
   }, { m1: { relativePath: 'assets/Wiki Creative Loop/cover.jpg' } })
   assert.equal(blog.entry.source, 'notes/works/Wiki Creative Loop.md')
   assert.equal(blog.entry.slug, 'wiki-creative-loop')
@@ -366,6 +366,8 @@ contested: true
       await mkdir(join(runtime.wiki, '.agents', 'skills', slug), { recursive: true })
       await writeFile(join(runtime.wiki, '.agents', 'skills', slug, 'SKILL.md'), md)
     }
+    await mkdir(join(runtime.wiki, '.agents', 'skills', 'llm-wiki', 'scripts'), { recursive: true })
+    await writeFile(join(runtime.wiki, '.agents', 'skills', 'llm-wiki', 'scripts', 'wiki-lint.py'), 'print("ok")\n')
     await mkdir(join(runtime.wiki, '.agents', 'skills', 'human-writing', 'scripts'), { recursive: true })
     await writeFile(join(runtime.wiki, '.agents', 'skills', 'human-writing', 'scripts', 'check_prose.py'), 'print("ok")\n')
 

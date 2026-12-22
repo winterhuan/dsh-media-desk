@@ -79,20 +79,30 @@ export function Segmented({ value, options, onChange, label }) {
 
 export function Dialog({ title, onClose, children, width = 440 }) {
   const ref = React.useRef(null)
+  const idRef = React.useRef(null)
+  if (!idRef.current) idRef.current = `md-dialog-${++dialogSeq}`
   // onClose 每次渲染都可能是新函数；放进 ref，免得每打一个字焦点就被抢走
   const close = React.useRef(onClose)
   close.current = onClose
   React.useEffect(() => {
+    const id = idRef.current
+    dialogStack.push(id)
     const onKey = (event) => {
-      if (event.key === 'Escape') {
-        event.stopPropagation()
-        close.current()
-      }
+      if (event.key !== 'Escape') return
+      // 只有最顶层弹窗响应 Esc，嵌套确认框不会一次关掉两层
+      if (dialogStack[dialogStack.length - 1] !== id) return
+      event.preventDefault()
+      event.stopPropagation()
+      close.current()
     }
     window.addEventListener('keydown', onKey, true)
     const body = ref.current
     ;(body?.querySelector('.md-dialog-head ~ * input, .md-dialog-head ~ * textarea, .md-dialog-head ~ * select') ?? body?.querySelector('.md-dialog-head ~ * button'))?.focus()
-    return () => window.removeEventListener('keydown', onKey, true)
+    return () => {
+      window.removeEventListener('keydown', onKey, true)
+      const index = dialogStack.lastIndexOf(id)
+      if (index >= 0) dialogStack.splice(index, 1)
+    }
   }, [])
   return (
     <div className="md-dialog-mask" onPointerDown={(event) => { if (event.target === event.currentTarget) onClose() }}>
@@ -105,6 +115,21 @@ export function Dialog({ title, onClose, children, width = 440 }) {
       </div>
     </div>
   )
+}
+
+const dialogStack = []
+let dialogSeq = 0
+
+/** 打开通用二次确认弹窗，确认后执行 onConfirm。 */
+export function confirmAction({ title, message = '', confirmLabel, onConfirm }) {
+  setDesk({
+    dialog: {
+      title,
+      submitLabel: confirmLabel ?? t('删除'),
+      fields: message ? [{ name: 'confirmNotice', type: 'hidden', label: message }] : [],
+      onSubmit: onConfirm,
+    },
+  })
 }
 
 /** 字段驱动的通用编辑框，风格、规则和数据都用它。 */

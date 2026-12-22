@@ -7,6 +7,7 @@ import { draftFormat, normalizeSources } from './style.js'
 export const STATUSES = ['idea', 'outline', 'draft', 'ready', 'published']
 export const STATUS_LABEL = { idea: '灵感', outline: '大纲', draft: '草稿', ready: '待发布', published: '已发布' }
 export const KINDS = ['image', 'video', 'web', 'quote', 'note']
+export const SKILL_STATUSES = ['proposed', 'active', 'exported', 'disabled']
 export const PLATFORMS = ['公众号', '小红书', '抖音', 'B站', '视频号', 'TikTok', 'Instagram', 'YouTube', 'X']
 
 /** 状态在当前语言下的名字。 */
@@ -15,18 +16,18 @@ export function statusLabel(status) {
 }
 
 const ITEM_FIELDS = {
-  title: 'text', body: 'text', kind: 'kind', url: 'url', publishedUrl: 'url', source: 'text', tags: 'list', status: 'status', angleId: 'id',
+  title: 'text', body: 'body', kind: 'kind', url: 'url', publishedUrl: 'url', source: 'text', tags: 'list', status: 'status', angleId: 'id',
   personaIds: 'list', parentId: 'id', rel: 'text', scheduledAt: 'date', platform: 'platform', pinned: 'bool', media: 'media', pos: 'pos', score: 'num',
   language: 'language', styleId: 'id', captureStatus: 'capture', captureError: 'text', reviewPath: 'text',
 }
 const PERSON_FIELDS = { name: 'text', role: 'text', note: 'text', traits: 'list', tone: 'num' }
 const ANGLE_FIELDS = { name: 'text', hook: 'text', prompt: 'text' }
 const STYLE_FIELDS = { name: 'text', icon: 'text', summary: 'text', tone: 'text', sentences: 'text', opening: 'text', structure: 'text', logic: 'text', story: 'text', flow: 'text', words: 'list', avoid: 'list', samples: 'list', sources: 'sources' }
-const SKILL_FIELDS = { name: 'text', rule: 'text', source: 'text', status: 'text', confidence: 'num', evidence: 'text', scope: 'text', before: 'text', after: 'text', relatedRuleId: 'text' }
+const SKILL_FIELDS = { name: 'text', rule: 'text', source: 'text', status: 'skillStatus', confidence: 'num', evidence: 'text', scope: 'text', before: 'text', after: 'text', relatedRuleId: 'text' }
 const METRIC_FIELDS = { itemId: 'id', platform: 'platform', date: 'date', views: 'num', likes: 'num', comments: 'num', shares: 'num', saves: 'num', note: 'text', cumulative: 'bool' }
 const ACCOUNT_FIELDS = { platform: 'text', handle: 'text', url: 'url', followers: 'num', note: 'text', title: 'text', description: 'text', avatar: 'url', fetchedAt: 'date', fetchError: 'text' }
 
-const STRICT = new Set(['sources', 'capture'])
+const STRICT = new Set(['sources', 'capture', 'skillStatus'])
 
 let counter = 0
 export function newId(prefix = 'x') {
@@ -48,10 +49,12 @@ function coerce(type, value) {
     case 'capture': return ['pending', 'complete', 'failed'].includes(value) ? value : undefined
     case 'sources': return normalizeSources(value)
     case 'text': return typeof value === 'string' ? value.slice(0, 40000) : undefined
+    case 'body': return typeof value === 'string' ? value.slice(0, 200000) : undefined
     case 'id': return value === null || typeof value === 'string' ? value : undefined
     case 'kind': return KINDS.includes(value) ? value : undefined
     case 'language': return ['zh', 'en', 'und'].includes(value) ? value : undefined
     case 'status': return STATUSES.includes(value) ? value : undefined
+    case 'skillStatus': return SKILL_STATUSES.includes(value) ? value : undefined
     case 'platform': return value === null || PLATFORMS.includes(value) ? value : undefined
     case 'list': return Array.isArray(value) ? value.filter(v => typeof v === 'string').slice(0, 24) : undefined
     case 'bool': return typeof value === 'boolean' ? value : undefined
@@ -171,6 +174,16 @@ const handlers = {
   update_item(state, op) {
     const item = findById(state.items, op.id)
     const { status, scheduledAt, ...fields } = pick(ITEM_FIELDS, op)
+    if (fields.parentId) {
+      if (fields.parentId === item.id) throw new Error(tr('作品不能把自己设为父级'))
+      let ancestor = fields.parentId
+      const seen = new Set([item.id])
+      while (ancestor) {
+        if (seen.has(ancestor)) throw new Error(tr('作品父级关系不能形成循环'))
+        seen.add(ancestor)
+        ancestor = state.items.find(row => row.id === ancestor)?.parentId ?? null
+      }
+    }
     Object.assign(item, fields)
     if (scheduledAt !== undefined) applySchedule(item, scheduledAt)
     if (status !== undefined) applyStatus(item, status)
@@ -207,7 +220,7 @@ const handlers = {
     const previous = item.drafts?.[format]
     for (const draft of Object.values(item.drafts ?? {})) draft.current = false
     if (item.production) item.production.current = false
-    item.drafts = { ...item.drafts, [format]: { ...previous, current: true, text: op.text.slice(0, 200000), by: op.by === 'ai' ? 'ai' : 'user', engine: typeof op.engine === 'string' ? op.engine : undefined, at: now, aiText: op.by === 'ai' ? op.text : previous?.aiText } }
+    item.drafts = { ...item.drafts, [format]: { ...previous, current: true, text: op.text.slice(0, 200000), by: op.by === 'ai' ? 'ai' : 'user', engine: typeof op.engine === 'string' ? op.engine : undefined, at: now, aiText: op.by === 'ai' ? op.text.slice(0, 200000) : previous?.aiText } }
     if (['idea', 'outline'].includes(item.status)) item.status = 'draft'
     return { text: tr(format === 'script' ? '保存《{title}》的脚本' : '保存《{title}》的文章', { title: short(item.title) }), target: item.id, kind: 'item' }
   },
@@ -272,6 +285,7 @@ const handlers = {
     const style = findById(state.styles ?? [], op.id)
     state.styles = state.styles.filter(row => row.id !== op.id)
     if (state.activeStyleId === op.id) state.activeStyleId = null
+    for (const item of state.items) if (item.styleId === op.id) item.styleId = null
     return { text: tr('删除风格「{name}」', { name: style.name }) }
   },
   set_style(state, op) {

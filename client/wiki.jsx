@@ -1,6 +1,6 @@
 // 从绑定 Wiki 浏览主题、知识页与近期摄取动态，创建选题或关联来源到作品。
 import React from 'react'
-import { attachWikiToWork, createWorkFromWiki, fetchWikiOverview, previewWikiPage, promoteWorkToWiki, setDesk, useDesk } from './desk.js'
+import { attachWikiToWork, createWorkFromWiki, fetchWikiOverview, previewWikiPage, promoteWorkToWiki, setDesk, toast, useDesk } from './desk.js'
 import { t } from './i18n.js'
 import { Dialog, Icon, Segmented } from './ui.jsx'
 
@@ -76,7 +76,20 @@ export function WikiPickerDialog() {
 
   const close = () => setDesk({ wikiPicker: null })
   const togglePath = (path) => {
-    setSelected(prev => prev.includes(path) ? prev.filter(p => p !== path) : prev.length >= 12 ? prev : [...prev, path])
+    if (picker.mode === 'attach' && attachedRefs.has(path)) return
+    if (!selected.includes(path) && selected.length >= 12) {
+      toast(t('最多选择 12 个 Wiki 来源'), { error: true })
+      return
+    }
+    setSelected(prev => prev.includes(path) ? prev.filter(p => p !== path) : [...prev, path])
+  }
+  const addRefs = (refs) => {
+    const clean = refs.filter(ref => !(picker.mode === 'attach' && attachedRefs.has(ref)))
+    setSelected(prev => {
+      const next = [...new Set([...prev, ...clean])]
+      if (next.length > 12) toast(t('最多选择 12 个 Wiki 来源'), { error: true })
+      return next.slice(0, 12)
+    })
   }
 
   const openPreview = async (path) => {
@@ -113,16 +126,12 @@ export function WikiPickerDialog() {
 
   const startFromRecent = (entry) => {
     if (picker.mode === 'attach') {
-      if (entry.refs.length) {
-        setSelected(prev => [...new Set([...prev, ...entry.refs])].slice(0, 12))
-      }
+      if (entry.refs.length) addRefs(entry.refs)
       return
     }
     setTitle(entry.subject)
     if (entry.summary && !note.trim()) setNote(entry.summary)
-    if (entry.refs.length) {
-      setSelected(prev => [...new Set([...prev, ...entry.refs])].slice(0, 12))
-    }
+    if (entry.refs.length) addRefs(entry.refs)
     setTab('pages')
   }
 
@@ -259,6 +268,9 @@ export function WikiPickerDialog() {
                 )
               })}
             </div>
+            {filteredPages.length > 80 ? (
+              <p className="md-muted md-wiki-limit">{t('仅显示前 80 个匹配页面，共 {n} 个；请用搜索缩小范围', { n: filteredPages.length })}</p>
+            ) : null}
           </>
         ) : null}
 
@@ -272,6 +284,7 @@ export function WikiPickerDialog() {
                   <span className="md-wiki-badge">{entry.action}</span>
                   <span className="md-wiki-date">{entry.date}</span>
                   <strong>{entry.subject}</strong>
+                  {isAttach && entry.refs.length && entry.refs.every(ref => attachedRefs.has(ref)) ? <span className="md-wiki-badge is-linked">{t('已关联')}</span> : null}
                   <span style={{ flex: 1 }} />
                   <button type="button" className="md-btn is-small" onClick={() => startFromRecent(entry)}>
                     {isAttach ? t('选中关联页') : t('以此起题')}
@@ -281,15 +294,18 @@ export function WikiPickerDialog() {
                 {entry.refs.length ? (
                   <div className="md-wiki-refs">
                     {entry.refs.map(ref => {
-                      const picked = selected.includes(ref)
+                      const already = isAttach && attachedRefs.has(ref)
+                      const picked = selected.includes(ref) || already
                       return (
                         <button
                           type="button"
                           key={ref}
-                          className={`md-wiki-chip ${picked ? 'is-on' : ''}`}
+                          className={`md-wiki-chip ${picked ? 'is-on' : ''} ${already ? 'is-linked' : ''}`}
+                          disabled={already}
+                          title={already ? t('已关联') : undefined}
                           onClick={() => togglePath(ref)}
                         >
-                          {picked ? '✓ ' : '+ '}{ref}
+                          {picked ? '✓ ' : '+ '}{ref}{already ? ` · ${t('已关联')}` : ''}
                         </button>
                       )
                     })}
@@ -331,6 +347,7 @@ export function WikiPickerDialog() {
           <div className="md-wiki-actions">
             <span className="md-muted">
               {t('已选 {n} 个 Wiki 来源', { n: selected.length })}
+              {selected.length >= 12 ? <span className="md-wiki-limit"> · {t('已达 12 个来源上限')}</span> : null}
               {selected.length ? (
                 <> · <button type="button" className="md-link-btn" onClick={() => setSelected([])}>{t('清空选择')}</button></>
               ) : null}

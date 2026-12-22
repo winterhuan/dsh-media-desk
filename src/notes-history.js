@@ -1,6 +1,6 @@
 /** Retained manuscript versions and unresolved saves survive history cleanup. */
 import { readdir, readFile, rename, rm, unlink } from 'node:fs/promises'
-import { join } from 'node:path'
+import { isAbsolute, join, relative } from 'node:path'
 import { createHash } from 'node:crypto'
 import { readUndoChanges } from './notes-undo.js'
 
@@ -119,7 +119,15 @@ export async function pruneNotesHistory(store) {
       }
     }
   }
-  if ([...expired.keys()].some(path => !keep.has(path))) for (const root of new Set([...store.notes.roots].map(root => store.notes.wikiRoot && root.startsWith(store.notes.wikiRoot + '/') ? store.notes.wikiRoot : root))) await inspect(root)
+  if ([...expired.keys()].some(path => !keep.has(path))) {
+    const wikiRoot = store.notes.wikiRoot
+    const roots = new Set([...store.notes.roots].map(root => {
+      if (!wikiRoot) return root
+      const rel = relative(wikiRoot, root)
+      return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel)) ? wikiRoot : root
+    }))
+    for (const root of roots) await inspect(root)
+  }
   for (const [path, reference] of expired) {
     if (keep.has(path) || cited.has(path)) continue
     let bytes

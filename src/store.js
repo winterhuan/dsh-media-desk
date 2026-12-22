@@ -1,9 +1,9 @@
 // 持久化：$DSH_HOME/media-desk/state.json。桌面端和 Web 端读同一份数据。
 // Host 持有数据与 Notes 目录的协作写锁；正文每次读取都核对实际字节。
-import { mkdir, open, readFile, realpath, stat, unlink } from 'node:fs/promises'
+import { lstat, mkdir, open, readFile, realpath, stat, unlink } from 'node:fs/promises'
 import { readFileSync, renameSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { createHash, randomUUID } from 'node:crypto'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -18,6 +18,56 @@ import { discoverRuleFiles } from './rule-files.js'
 
 const fingerprint = bytes => createHash('sha256').update(bytes).digest('hex')
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b)
+const SOURCE_ALLOWED_PREFIXES = ['entities/', 'concepts/', 'comparisons/', 'queries/', 'raw/', 'notes/reviews/']
+const RECEIPT_TRIM_THRESHOLD = 300
+const RECEIPT_RECENT_KEEP = 200
+
+function isAllowedSourcePath(rel) {
+  if (!rel || rel.startsWith('/') || rel.split('/').includes('..') || !rel.endsWith('.md')) return false
+  if (rel === 'index.md' || rel.startsWith('_meta/')) return true
+  return SOURCE_ALLOWED_PREFIXES.some(prefix => rel.startsWith(prefix))
+}
+
+function trimReceipts(store, state, receipts) {
+  if (receipts.length <= RECEIPT_TRIM_THRESHOLD) return receipts
+  const keepKeys = new Set()
+  if (state.notesMigration?.id) keepKeys.add('migrate:' + state.notesMigration.id)
+  if (state.contentMigration?.id) keepKeys.add('migrate:' + state.contentMigration.id)
+  for (const row of state.nativeRequests ?? []) {
+    if (row?.id) keepKeys.add('stage:' + row.id)
+  }
+  for (const row of state.skillRequests ?? []) {
+    if (row?.id) {
+      keepKeys.add('skill:' + row.id)
+      keepKeys.add('skill-prepare:' + row.id)
+    }
+  }
+  for (const item of state.items ?? []) {
+    for (const version of [item, ...Object.values(item.otherLang ?? {})]) {
+      const production = version?.production
+      if (production?.completionKey) keepKeys.add(production.completionKey)
+      if (production?.skillResultId) keepKeys.add('skill:' + production.skillResultId)
+      if (production?.planId) keepKeys.add('stage:' + production.planId)
+      if (production?.articleId) keepKeys.add('stage:' + production.articleId)
+      for (const asset of [production?.cover, ...(production?.images ?? []), ...(production?.shots ?? [])]) {
+        if (asset?.pendingId) keepKeys.add('media:' + asset.pendingId)
+        if (asset?.media?.id) keepKeys.add('media:' + asset.media.id)
+      }
+    }
+  }
+  for (const mediaId of Object.keys(state.mediaReferences ?? {})) {
+    keepKeys.add('media:' + mediaId)
+  }
+  const keepIds = new Set((store.noteWrites?.records ?? [])
+    .filter(row => row.status !== 'accepted' || row.observedConflicts?.length)
+    .map(row => row.id))
+  const split = receipts.length - RECEIPT_RECENT_KEEP
+  const older = receipts.slice(0, split)
+  const recent = receipts.slice(split)
+  const keptOlder = older.filter(receipt => keepIds.has(receipt.id) || keepKeys.has(receipt.resultKey)
+    || (typeof receipt.resultKey === 'string' && receipt.resultKey.startsWith('migrate:')))
+  return [...keptOlder, ...recent]
+}
 
 export function dshHome(env = process.env) {
   return env.DSH_HOME || join(homedir(), '.dsh')
@@ -161,6 +211,13 @@ export class Store {
 
   /** Project a single work for progress polling. External changes also refresh the shared Notes index. */
   readWork(id) {
+    if (this.activeDraft) return Promise.resolve(structuredClone(this.activeDraft.items?.find(row => row.id === id) ?? null))
+    if (!this.notes) {
+      return this.run(async () => {
+        await this.refresh()
+        return structuredClone(this.state.items.find(row => row.id === id) ?? null)
+      })
+    }
     return this.run(async () => {
       await this.refresh()
       await this.writes.recover(id)
@@ -230,15 +287,35 @@ export class Store {
     const root = await realpath(work.content.wikiRoot)
     // Older works stored an absolute path followed by prose; the leading Markdown path is the readable source.
     const target = /^[^；;，,\s]+?\.md(?=$|[；;，,\s])/.exec(reference.trim())?.[0] ?? reference
-    const path = await realpath(resolve(root, target)).catch(error => {
+    const candidate = resolve(root, target)
+    const path = await realpath(candidate).catch(error => {
       if (error.code === 'ENOENT') throw Object.assign(new Error('Source file not found in the bound Wiki'), { status: 404 })
       throw error
     })
     const rel = relative(root, path)
     if (!rel || isAbsolute(rel) || rel.startsWith('..') || !rel.endsWith('.md')) throw Object.assign(new Error('Source must be a Markdown file inside the bound Wiki'), { status: 400 })
+    const normalized = rel.split(sep).join('/')
+    if (!isAllowedSourcePath(normalized)) throw Object.assign(new Error('Source must be a Markdown file in an allowed Wiki directory'), { status: 400 })
+    if (candidate.startsWith(root + sep)) {
+      if (path !== candidate) throw Object.assign(new Error('Source must not be a symbolic link'), { status: 400 })
+    } else {
+      // Legacy absolute paths may cross an OS root symlink (e.g. /var -> /private/var on macOS);
+      // verify no symlink exists on the target file or any in-Wiki ancestor segment.
+      const depth = normalized.split('/').length
+      let cur = candidate
+      for (let i = 0; i < depth; i++) {
+        const seg = await lstat(cur).catch(error => {
+          if (error.code === 'ENOENT') throw Object.assign(new Error('Source file not found in the bound Wiki'), { status: 404 })
+          throw error
+        })
+        if (seg.isSymbolicLink()) throw Object.assign(new Error('Source must not be a symbolic link'), { status: 400 })
+        cur = dirname(cur)
+      }
+      if (await realpath(cur) !== root) throw Object.assign(new Error('Source must not be a symbolic link'), { status: 400 })
+    }
     const info = await stat(path)
     if (!info.isFile() || info.size > 4000000) throw Object.assign(new Error('Source is not a readable Markdown file'), { status: 400 })
-    return { path: rel.split(sep).join('/'), text: await readFile(path, 'utf8') }
+    return { path: normalized, text: await readFile(path, 'utf8') }
   }
 
   /** Read or restore a retained manuscript without changing its media, schedule or fixed original. */
@@ -425,7 +502,7 @@ export class Store {
     if (existing) return existing
     if (record.requiresValidation && !validateAcceptance) throw Object.assign(new Error(tr('此候选需要重新核验所属任务，请从任务入口继续')), { code: 'notes/validation-required', status: 409, pendingId: record.id })
     const next = applyStateChanges(this.state, record.changes)
-    next.receipts = [...(next.receipts ?? []), record.receipt]
+    next.receipts = trimReceipts(this, next, [...(next.receipts ?? []), record.receipt])
     if (record.undoOf) {
       if (!next.notesUndo?.some(entry => entry.id === record.undoOf)) throw Object.assign(new Error(tr('此编辑的撤销记录不可用，请核对当前作品')), { code: 'notes/undo-conflict', status: 409 })
       next.notesUndo = next.notesUndo.filter(entry => entry.id !== record.undoOf)
@@ -515,7 +592,8 @@ export class Store {
    */
   resolveSave({ id, workId, relativePath, sha256, choice }) {
     return this.run(async () => {
-      if (!['current', 'external'].includes(choice) || !/^[a-f0-9]{64}$/.test(sha256)) throw Object.assign(new Error(tr('请选择当前正文或保留的外部版本')), { code: 'notes/resolution-invalid', status: 400 })
+      const validHash = typeof sha256 === 'string' && /^[a-f0-9]{64}$/.test(sha256)
+      if (!['current', 'external'].includes(choice) || !(validHash || (choice === 'current' && sha256 === null))) throw Object.assign(new Error(tr('请选择当前正文或保留的外部版本')), { code: 'notes/resolution-invalid', status: 400 })
       await this.refresh()
       await this.writes.recover()
       const record = this.writes.records.find(row => row.id === id)
@@ -530,16 +608,29 @@ export class Store {
         throw Object.assign(new Error(tr('所选保留版本不属于此冲突，请刷新后重选')), { code: 'notes/resolution-conflict', status: 409 })
       }
       const reference = conflict?.reference ?? prior.liveReference
-      const bytes = await this.notes.readBytes(reference)
-      if (fingerprint(bytes) !== sha256) throw Object.assign(new Error(tr('保留的外部版本已变化，请重新读取后选择')), { code: 'notes/resolution-conflict', status: 409 })
+      const missingObserved = conflict ? conflict.observedSha256 === null : prior.sha256 === null
+      if (missingObserved !== (sha256 === null)) {
+        throw Object.assign(new Error(tr('保留的外部版本已变化，请重新读取后选择')), { code: 'notes/resolution-conflict', status: 409 })
+      }
+      let bytes = null
+      let resolvedSha = sha256
+      if (missingObserved) {
+        if (await this.writes.bytes(reference) !== null) {
+          throw Object.assign(new Error(tr('保留的外部版本已变化，请重新读取后选择')), { code: 'notes/resolution-conflict', status: 409 })
+        }
+        resolvedSha = null
+      } else {
+        bytes = await this.notes.readBytes(reference)
+        if (fingerprint(bytes) !== sha256) throw Object.assign(new Error(tr('保留的外部版本已变化，请重新读取后选择')), { code: 'notes/resolution-conflict', status: 409 })
+      }
       const external = choice === 'external' ? this.notes.parse(bytes, { language: file.language }, workId) : null
       const state = await this.hydrated()
       const current = await this.notes.readLanguage(state.items.find(item => item.id === workId), file.language, state.notesRevisions)
       await this.notes.readWork(current.content, workId)
-      const snapshot = prior?.snapshot ?? await this.notes.saveSnapshot(reference, workId, bytes)
+      const snapshot = prior?.snapshot ?? (bytes ? await this.notes.saveSnapshot(reference, workId, bytes) : undefined)
       record.resolutions ??= {}
-      for (const alias of conflict?.aliases ?? [reference]) record.resolutions[alias.relativePath] = { sha256, choice, language: file.language, snapshot, liveReference: alias }
-      if (!this.state.receipts?.some(receipt => receipt.id === record.id)) record.status = 'rejected'
+      for (const alias of conflict?.aliases ?? [reference]) record.resolutions[alias.relativePath] = { sha256: resolvedSha, choice, language: file.language, ...(snapshot ? { snapshot } : {}), liveReference: alias }
+      if (record.status !== 'accepted' && !this.state.receipts?.some(receipt => receipt.id === record.id)) record.status = 'rejected'
       await this.writes.save(record)
       const previous = await this.hydrated()
       const draft = structuredClone(previous)

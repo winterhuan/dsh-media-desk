@@ -108,11 +108,6 @@ export class Settings {
     }
     if (typeof image.apiKey === 'string' && image.apiKey.trim()) next.image.apiKey = image.apiKey.trim()
     if (image.clearKey === true) next.image.apiKey = ''
-    if (typeof patch.voice === 'string') {
-      const voice = patch.voice.slice(0, 8000)
-      if (this.store) await this.store.updateVoice(voice)
-      else next.voice = voice
-    }
     if (typeof patch.exportDir === 'string') next.exportDir = patch.exportDir.trim().slice(0, 500)
     if (patch.generateImages !== undefined) {
       if (typeof patch.generateImages !== 'boolean') throw Object.assign(new Error(tr('请选择是否生成图片')), { status: 400 })
@@ -121,10 +116,31 @@ export class Settings {
     if (patch.imageCount !== undefined) next.imageCount = clamp(patch.imageCount, 0, 4, current.imageCount)
     if (['auto', 'zh', 'en'].includes(patch.language)) next.language = patch.language
     if (patch.shotCount !== undefined) next.shotCount = clamp(patch.shotCount, 0, 12, current.shotCount)
+    // All validation completes before any voice or settings file mutation.
+    let voiceText = current.voice ?? ''
+    const hasVoicePatch = typeof patch.voice === 'string'
+    const nextVoice = hasVoicePatch ? patch.voice.slice(0, 8000) : voiceText
+    if (hasVoicePatch) {
+      voiceText = nextVoice
+      if (!this.store) next.voice = nextVoice
+    }
     if (this.store) delete next.voice
+    const previousFile = this.store && hasVoicePatch
+      ? await readFile(this.file, 'utf8').catch(error => { if (error.code === 'ENOENT') return null; throw error })
+      : undefined
     await writeFileAtomic(this.file, JSON.stringify(next, null, 2), { mode: 0o600, dirMode: 0o700 })
+    if (this.store && hasVoicePatch) {
+      try {
+        await this.store.updateVoice(nextVoice)
+      } catch (error) {
+        if (typeof previousFile === 'string') {
+          await writeFileAtomic(this.file, previousFile, { mode: 0o600, dirMode: 0o700 }).catch(() => {})
+        }
+        throw error
+      }
+    }
     this.value = next
-    return this.store ? { ...next, voice: (await this.store.read()).voice?.text ?? '' } : next
+    return this.store ? { ...next, voice: voiceText } : next
   }
 
   async clearLegacyVoice() {

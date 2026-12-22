@@ -18,13 +18,14 @@ export function modelInfo(ctx) {
 }
 
 export function shortCoverText(title, max = 12) {
-  if (currentLang() !== 'en') return title.slice(0, max)
-  const words = String(title).split(/\s+/).filter(Boolean)
+  const safe = String(title ?? '')
+  if (currentLang() !== 'en') return safe.slice(0, max)
+  const words = safe.split(/\s+/).filter(Boolean)
   let text = ''
   for (const word of words) {
     const next = text ? `${text} ${word}` : word
     if (next.length > max * 2) break
     text = next
   }
-  return text || String(title).slice(0, max * 2)
+  return text || safe.slice(0, max * 2)
 }

@@ -8,17 +8,22 @@ import { downloadCover } from './cover.js'
 import { cancelProduce, closeItem, dispatchOps, readWork, regenAsset, registerWorkFile, relinkWorkFile, revealSaved, runProduce, saveProduced, selectWorkLanguage, setDesk, toast, useDesk, watchProduction } from './desk.js'
 import { plural, t } from './i18n.js'
 import { NativeSessionButton } from './native-session.jsx'
-import { Icon, IconButton } from './ui.jsx'
-import { SPRING_SNAP, SPRING_SOFT, STYLE_CATEGORIES, fmtDate, fmtWhen, reducedMotion, renderMarkdown, styleIcon, textLength, toLocalInput } from './util.js'
+import { Icon, IconButton, confirmAction } from './ui.jsx'
+import { PLATFORM_URL, SPRING_SNAP, SPRING_SOFT, STATUSES, STATUS_LABEL, STYLE_CATEGORIES, fmtDate, fmtWhen, normalizePublishedUrl, platformChoices, reducedMotion, renderMarkdown, stripManagedBundle, styleIcon, textLength, toLocalInput } from './util.js'
 
 const isBusy = asset => ['pending', 'running'].includes(asset?.status)
 
 function AutoText({ value, content, onCommit, className, label, disabled }) {
   const [draft, setDraft] = React.useState(value ?? '')
+  const [editing, setEditing] = React.useState(false)
+  const editingRef = React.useRef(false)
   const ref = React.useRef(null)
-  const editing = React.useRef(false)
   const origin = React.useRef(null)
-  React.useEffect(() => { if (!editing.current) setDraft(value ?? '') }, [value])
+  const setEdit = (next) => {
+    editingRef.current = next
+    setEditing(next)
+  }
+  React.useEffect(() => { if (!editing) setDraft(value ?? '') }, [value, editing])
   React.useLayoutEffect(() => {
     const el = ref.current
     if (!el) return
@@ -28,21 +33,28 @@ function AutoText({ value, content, onCommit, className, label, disabled }) {
   return (
     <textarea ref={ref} rows={1} aria-label={label} className={className} value={draft} disabled={disabled}
       onFocus={() => {
-        if (!editing.current) origin.current = { value: value ?? '', version: content ? { revision: content.revision, sha256: content.sha256 } : null }
-        editing.current = true
+        if (!editingRef.current) origin.current = { value: value ?? '', version: content ? { revision: content.revision, sha256: content.sha256 } : null }
+        setEdit(true)
       }}
       onChange={e => setDraft(e.target.value)} onBlur={async () => {
-        if (!editing.current) return
-        if (draft.trim() && draft !== origin.current.value) {
-          const applied = await onCommit(draft, origin.current.version)
-          if (applied === null) return
-        } else setDraft(value ?? '')
-        editing.current = false
+        if (!editingRef.current) return
+        const originValue = origin.current?.value ?? ''
+        if (draft.trim() && draft !== originValue) {
+          const applied = await onCommit(draft, origin.current?.version ?? null)
+          if (applied === null) {
+            setEdit(false)
+            setDraft(value ?? '')
+            return
+          }
+        } else {
+          setDraft(value ?? '')
+        }
+        setEdit(false)
       }}
       onKeyDown={event => {
         if (event.key !== 'Escape') return
         event.preventDefault()
-        editing.current = false
+        setEdit(false)
         setDraft(value ?? '')
         ref.current.blur()
       }} />
@@ -51,6 +63,26 @@ function AutoText({ value, content, onCommit, className, label, disabled }) {
 
 function askAbout(label, text = '', version = null) {
   setDesk({ chatQuote: { label, text, version }, studioDock: true })
+}
+
+function openWorkFileDialog(item) {
+  const content = item.content
+  setDesk({ dialog: {
+    title: content ? t('重新关联作品文件') : t('登记作品文件'),
+    submitLabel: content ? t('重新关联') : t('登记'),
+    initial: { relativePath: content?.relativePath ?? `works/${item.id}-${item.language ?? 'und'}.md`, language: content?.language ?? item.language ?? 'und' },
+    fields: [
+      { name: 'identity', type: 'hidden', label: t('作品身份：{id}', { id: item.id }) },
+      ...(content ? [
+        { name: 'root', type: 'hidden', label: t('Notes 目录：{path}', { path: content.notesRoot }) },
+        { name: 'language', type: 'hidden', label: t('作品语言：{language}', { language: content.language }) },
+      ] : [{ name: 'language', type: 'select', label: t('作品语言'), required: true, options: [
+        { value: 'zh', label: t('中文') }, { value: 'en', label: t('英文') }, { value: 'und', label: t('未知语言（und）') },
+      ] }]),
+      { name: 'relativePath', label: t('作品文件'), required: true, hint: t('填写作品所属 Notes 目录中的 works/*.md 路径，文件头的身份和语言须与此作品一致') },
+    ],
+    onSubmit: values => content ? relinkWorkFile(item.id, values.relativePath.trim()) : registerWorkFile(item.id, values.language, values.relativePath.trim()),
+  } })
 }
 
 /** 一张图。空的时候只有底色和淡淡的记号，不放文字。 */
@@ -71,7 +103,7 @@ function Plate({ asset, paper = false, mark = null, alt = '', onOpen, onRetry })
 function ProgressCard({ production, live, settings }) {
   const running = production.status === 'running'
   const ready = settings?.imageReady && production.withImages !== false
-  const words = textLength(production.article || '')
+  const words = textLength(stripManagedBundle(production.article || ''))
   const visuals = [production.cover, ...(production.images ?? [])].filter(Boolean)
   const shots = production.shots ?? []
   const count = list => list.filter(a => a.src).length
@@ -142,7 +174,9 @@ function IdeaCard({ item, live, settings, choices, onChoices }) {
   return (
     <div className="md-idea-card">
       <span className="md-idea-label">{t('灵感')} · {fmtDate(item.createdAt)}</span>
-      <AutoText key={item.id} className="md-idea-text" label={t('灵感')} value={item.title} content={item.content} disabled={running || item.content && item.content.status !== 'ready'} onCommit={(title, version) => dispatchOps([{ op: 'update_item', id: item.id, title }], { label: t('修改灵感'), silent: true, expectedContent: version ? { [item.id]: version } : {} })} />
+      <AutoText key={item.id} className="md-idea-text" label={t('灵感')} value={item.title} content={item.content} disabled={running || item.content && item.content.status !== 'ready'} onCommit={(title, version) => dispatchOps([
+        item.production ? { op: 'update_production', id: item.id, title } : { op: 'update_item', id: item.id, title },
+      ], { label: t('修改灵感'), silent: true, expectedContent: version ? { [item.id]: version } : {} })} />
       {item.captureStatus ? <p className="md-idea-hint" role="status">{t(item.captureStatus === 'complete' ? '来源已保存' : item.captureStatus === 'failed' ? '摄取未完成' : '摄取任务已发送，请查看助手')}{item.captureError ? ` · ${item.captureError}` : ''}{item.captureStatus === 'failed' ? <button type="button" onClick={() => captureUrl(item.url, { id: item.id })}>{t('重试摄取')}</button> : null}</p> : null}
       <IdeaBody item={item} disabled={running || Boolean(item.content && item.content.status !== 'ready')} />
       {!running ? (
@@ -200,14 +234,72 @@ function Stat({ icon, value, unit }) {
   return <span className="md-hero-stat"><Icon name={icon} size={13} /><b>{value}</b>{unit}</span>
 }
 
+/** Studio 顶部元数据：状态、目标平台、置顶与标签。 */
+function HeroMeta({ item }) {
+  const [tagDraft, setTagDraft] = React.useState('')
+  React.useEffect(() => setTagDraft(''), [item.id])
+  const tags = item.tags ?? []
+  const addTag = () => {
+    const value = tagDraft.trim().replace(/^#/, '')
+    if (!value) return
+    setTagDraft('')
+    if (tags.includes(value)) return
+    dispatchOps([{ op: 'update_item', id: item.id, tags: [...tags, value] }], { label: t('添加标签'), silent: true })
+  }
+  const removeTag = tag => dispatchOps([{ op: 'update_item', id: item.id, tags: tags.filter(row => row !== tag) }], { label: t('移除标签'), silent: true })
+  return (
+    <div className="md-hero-meta-row">
+      <label className="md-hero-meta-field">
+        <span>{t('状态')}</span>
+        <select aria-label={t('状态')} value={item.status ?? 'idea'} onChange={event => {
+          const status = event.target.value
+          if (status && status !== item.status) dispatchOps([{ op: 'set_status', id: item.id, status }], { label: t('修改状态') })
+        }}>
+          {STATUSES.map(status => <option key={status} value={status}>{t(STATUS_LABEL[status])}</option>)}
+        </select>
+      </label>
+      <label className="md-hero-meta-field">
+        <span>{t('目标平台')}</span>
+        <select aria-label={t('目标平台')} value={item.platform ?? ''} onChange={event => dispatchOps([{ op: 'update_item', id: item.id, platform: event.target.value || null }], { label: t('修改平台'), silent: true })}>
+          <option value="">{t('未选择')}</option>
+          {platformChoices().map(platform => <option key={platform} value={platform}>{t(platform)}</option>)}
+        </select>
+      </label>
+      <button type="button" className={`md-pill is-small ${item.pinned ? 'is-primary' : ''}`} aria-pressed={Boolean(item.pinned)} onClick={() => dispatchOps([{ op: 'update_item', id: item.id, pinned: !item.pinned }], { label: item.pinned ? t('取消置顶') : t('置顶'), silent: true })}>
+        <Icon name="pin" size={13} />{item.pinned ? t('已置顶') : t('置顶')}
+      </button>
+      <div className="md-hero-tags">
+        {tags.map(tag => (
+          <span key={tag} className="md-tag-chip">
+            #{tag}
+            <button type="button" aria-label={t('移除标签 {tag}', { tag })} onClick={() => removeTag(tag)}>×</button>
+          </span>
+        ))}
+        <input
+          value={tagDraft}
+          onChange={event => setTagDraft(event.target.value)}
+          onKeyDown={(event) => {
+            if (event.key === 'Enter') { event.preventDefault(); addTag() }
+            if (event.key === 'Escape') setTagDraft('')
+          }}
+          onBlur={() => { if (tagDraft.trim()) addTag() }}
+          placeholder={t('添加标签')}
+          aria-label={t('添加标签')}
+        />
+      </div>
+    </div>
+  )
+}
+
 /** 主视觉：渐变底、大标题、数字，右边是视频封面和配图的拼贴。 */
 function HeroTile({ item, onView, choices }) {
   const settings = useDesk(s => s.settings)
   const production = item.production
   const running = production?.status === 'running'
-  const title = item.content ? item.title : production?.title ?? item.title
-  const article = item.content ? item.body : production?.article
-  const words = textLength(article || '')
+  const title = item.title || production?.title || ''
+  const rawArticle = item.content ? item.body ?? '' : production?.article ?? ''
+  const article = React.useMemo(() => stripManagedBundle(rawArticle), [rawArticle])
+  const words = textLength(article)
   const shots = production?.shots ?? []
   const seconds = shots.reduce((sum, shot) => sum + (shot.seconds ?? 0), 0)
   const images = production?.images ?? []
@@ -215,14 +307,37 @@ function HeroTile({ item, onView, choices }) {
   const pictures = [production?.cover, ...images].filter(a => a?.src).length
   const showFigures = (settings?.imageReady && production?.withImages !== false) || images.some(a => a?.src)
   const [saving, setSaving] = React.useState(false)
+  const copyText = `# ${title}\n\n${article}`
   const copy = async () => {
-    await navigator.clipboard.writeText(`# ${item.title || production.title}\n\n${article}`)
-    toast(t('正文已复制'))
+    try {
+      await navigator.clipboard.writeText(copyText)
+      toast(t('正文已复制'))
+    } catch {
+      toast(t('复制失败，请手动选中复制'), { error: true })
+    }
+  }
+  const copyAndPublish = async () => {
+    if (!item.platform) {
+      toast(t('请先选择目标平台'), { error: true })
+      return
+    }
+    try {
+      await navigator.clipboard.writeText(copyText)
+    } catch {
+      toast(t('复制失败，请手动选中复制'), { error: true })
+      return
+    }
+    const url = PLATFORM_URL[item.platform]
+    if (!url) {
+      toast(t('正文已复制；该平台暂无直达发布页，请手动打开'))
+      return
+    }
+    window.open(url, '_blank', 'noopener,noreferrer')
+    toast(t('正文已复制，已打开{platform}发布页', { platform: t(item.platform) }))
   }
   const save = async () => {
     setSaving(true)
-    await saveProduced(item.id)
-    setSaving(false)
+    try { await saveProduced(item.id) } finally { setSaving(false) }
   }
   const again = () => setDesk({
     dialog: {
@@ -234,6 +349,7 @@ function HeroTile({ item, onView, choices }) {
       onSubmit: values => runProduce(item.id, { ...choices, withImages: values.withImages }),
     },
   })
+  const coverText = production?.coverText || item.title || production?.title || ''
   const figures = images
   return (
     <section className={`md-tile md-tile-hero ${running ? 'is-running' : ''}`}>
@@ -245,33 +361,62 @@ function HeroTile({ item, onView, choices }) {
           {seconds ? <Stat icon="clock" value={seconds} unit={t('秒')} /> : null}
           {pictures ? <Stat icon="image" value={pictures} unit={t('张图', { s: plural(pictures, '', 's') })} /> : null}
         </div>
+        <HeroMeta item={item} />
         {done ? (
           <div className="md-hero-actions">
             <button type="button" className="md-pill is-primary" onClick={copy} disabled={typeof article !== 'string'}><Icon name="copy" size={14} />{t('复制正文')}</button>
+            <button type="button" className="md-pill" onClick={copyAndPublish}><Icon name="upRight" size={14} />{t('复制并去发布')}</button>
             <button type="button" className="md-pill" onClick={save} disabled={saving}><Icon name="save" size={14} />{saving ? t('保存中…') : t('保存')}</button>
-            <button type="button" className="md-pill" onClick={() => downloadCover({ src: production.cover?.src, text: production.coverText || production.title }, production.title).catch(err => toast(err.message, { error: true }))}><Icon name="image" size={14} />{t('下载封面')}</button>
+            <button type="button" className="md-pill" onClick={() => downloadCover({ src: production?.cover?.src, text: coverText }, item.title || production?.title || t('视频封面')).catch(err => toast(err.message, { error: true }))}><Icon name="image" size={14} />{t('下载封面')}</button>
             <label className="md-pill md-date-pill">
               <Icon name="calendar" size={14} />{item.scheduledAt ? fmtWhen(item.scheduledAt) : t('排期')}
               <input type="datetime-local" aria-label={t('排期')} value={toLocalInput(item.scheduledAt)} onClick={(event) => { try { event.currentTarget.showPicker() } catch { /* 不支持时用原生交互 */ } }} onChange={(event) => {
-                const when = event.target.value ? new Date(event.target.value).toISOString() : null
-                dispatchOps([{ op: 'schedule_item', id: item.id, scheduledAt: when }], { label: t('修改排期'), silent: true })
+                const raw = event.target.value
+                if (!raw) {
+                  dispatchOps([{ op: 'schedule_item', id: item.id, scheduledAt: null }], { label: t('修改排期'), silent: true })
+                  return
+                }
+                const date = new Date(raw)
+                if (Number.isNaN(date.getTime())) {
+                  toast(t('排期时间无效'), { error: true })
+                  return
+                }
+                dispatchOps([{ op: 'schedule_item', id: item.id, scheduledAt: date.toISOString() }], { label: t('修改排期'), silent: true })
               }} />
             </label>
           </div>
         ) : null}
       </div>
-      <div className="md-collage">
-        <div className="md-collage-main"><Poster production={production} item={item} onOpen={() => onView('cover')} onRetry={settings?.imageReady && ['done', 'partial', 'interrupted'].includes(production?.status) && production.cover ? () => regenAsset(item.id, 'cover') : undefined} /></div>
-        {showFigures ? figures.map((image, i) => <div key={i} className={`md-collage-side is-${i}`}><Plate asset={image} alt={image?.caption ?? t('配图 {n}', { n: i + 1 })} onOpen={image?.src ? () => onView(`image:${i}`) : undefined} onRetry={image && settings?.imageReady && ['done', 'partial', 'interrupted'].includes(production?.status) ? () => regenAsset(item.id, `image:${i}`) : undefined} /></div>) : null}
+      <div className={`md-collage-wrap ${showFigures && figures.length > 2 ? 'has-extra' : ''}`}>
+        <div className="md-collage">
+          <div className="md-collage-main"><Poster production={production} item={item} onOpen={() => onView('cover')} onRetry={settings?.imageReady && ['done', 'partial', 'interrupted'].includes(production?.status) && production.cover ? () => regenAsset(item.id, 'cover') : undefined} /></div>
+          {showFigures ? figures.slice(0, 2).map((image, i) => <div key={i} className={`md-collage-side is-${i}`}><Plate asset={image} alt={image?.caption ?? t('配图 {n}', { n: i + 1 })} onOpen={image?.src ? () => onView(`image:${i}`) : undefined} onRetry={image && settings?.imageReady && ['done', 'partial', 'interrupted'].includes(production?.status) ? () => regenAsset(item.id, `image:${i}`) : undefined} /></div>) : null}
+        </div>
+        {showFigures && figures.length > 2 ? (
+          <div className="md-collage-extra" aria-label={t('更多配图')}>
+            {figures.slice(2).map((image, offset) => {
+              const i = offset + 2
+              return (
+                <div key={i} className="md-collage-thumb">
+                  <Plate asset={image} alt={image?.caption ?? t('配图 {n}', { n: i + 1 })} onOpen={image?.src ? () => onView(`image:${i}`) : undefined} onRetry={image && settings?.imageReady && ['done', 'partial', 'interrupted'].includes(production?.status) ? () => regenAsset(item.id, `image:${i}`) : undefined} />
+                </div>
+              )
+            })}
+          </div>
+        ) : null}
       </div>
       <div className="md-hero-corner">
         {production?.savedAt ? <IconButton icon="folder" label={t('打开保存的文件夹')} onClick={() => revealSaved(item.id)} /> : null}
         {done ? <IconButton icon="refresh" label={t('重新成稿')} onClick={again} /> : null}
         <IconButton icon="gear" label={t('设置')} onClick={() => setDesk({ settingsOpen: true })} />
-        <IconButton icon="trash" label={t('从工作台移除（保留 Wiki 文件）')} onClick={() => {
-          dispatchOps([{ op: 'delete_item', id: item.id }], { label: t('删除《{title}》', { title: item.title.slice(0, 10) }) })
-          closeItem()
-        }} />
+        <IconButton icon="trash" label={t('从工作台移除（保留 Wiki 文件）')} onClick={() => confirmAction({
+          title: t('删除作品'),
+          message: t('确定删除《{title}》？会从工作台移除这条内容并保留 Wiki 文件。', { title: item.title }),
+          onConfirm: async () => {
+            await dispatchOps([{ op: 'delete_item', id: item.id }], { label: t('删除《{title}》', { title: item.title.slice(0, 10) }), throwOnError: true })
+            closeItem()
+          },
+        })} />
       </div>
     </section>
   )
@@ -279,7 +424,8 @@ function HeroTile({ item, onView, choices }) {
 
 /** 把配图插回文章：优先放到对应小标题那一节的末尾。 */
 function ArticleBody({ production, text, onView, proseClass = 'md-prose' }) {
-  const sections = React.useMemo(() => text.split(/\n(?=##\s)/).map(part => ({ text: part, heading: /^##\s+(.+)/.exec(part)?.[1]?.trim() ?? '' })), [text])
+  const clean = React.useMemo(() => stripManagedBundle(text), [text])
+  const sections = React.useMemo(() => clean.split(/\n(?=##\s)/).map(part => ({ text: part, heading: /^##\s+(.+)/.exec(part)?.[1]?.trim() ?? '' })), [clean])
   const images = production?.images ?? []
   const placed = React.useMemo(() => {
     const map = new Map()
@@ -313,6 +459,7 @@ function ArticleBody({ production, text, onView, proseClass = 'md-prose' }) {
 function ArticleTile({ item, open, onToggle, onView, tileRef }) {
   const production = item.production
   const running = production?.status === 'running'
+  const done = ['done', 'partial', 'interrupted'].includes(production?.status)
   const content = item.content
   const ready = !content || content.status === 'ready'
   const scroller = React.useRef(null)
@@ -321,14 +468,16 @@ function ArticleTile({ item, open, onToggle, onView, tileRef }) {
   const [saveError, setSaveError] = React.useState(null)
   const [picked, setPicked] = React.useState(null)
   const article = content ? item.body ?? '' : production?.article ?? ''
+  const cleanArticle = React.useMemo(() => stripManagedBundle(article), [article])
   const displayTitle = item.title || production?.title || ''
   // 如果正文首行恰好重复了与标题一致的一级标题，仅在展示时去重，不改动文件字节
   const renderedArticle = React.useMemo(() => {
-    if (!article) return ''
-    const match = /^\s*#\s+(.+?)\r?\n+/.exec(article)
-    if (match && match[1].trim() === displayTitle.trim()) return article.slice(match[0].length)
-    return article
-  }, [article, displayTitle])
+    if (!cleanArticle) return ''
+    const match = /^\s*#\s+(.+?)\r?\n+/.exec(cleanArticle)
+    if (match && match[1].trim() === displayTitle.trim()) return cleanArticle.slice(match[0].length)
+    return cleanArticle
+  }, [cleanArticle, displayTitle])
+  const editorWords = React.useMemo(() => (editor ? textLength(stripManagedBundle(editor.text)) : 0), [editor])
   const changed = editor?.version && content && (editor.version.revision !== content.revision || editor.version.sha256 !== content.sha256)
   // 写完之后回到开头，从第一句读起
   React.useEffect(() => {
@@ -362,25 +511,15 @@ function ArticleTile({ item, open, onToggle, onView, tileRef }) {
     } finally { setSaving(false) }
   }
   const copy = async () => {
-    await navigator.clipboard.writeText(`# ${item.title || production?.title}\n\n${article}`)
-    toast(content ? t('正文已复制') : t('脚本已复制'))
+    try {
+      await navigator.clipboard.writeText(`# ${displayTitle}\n\n${cleanArticle}`)
+      toast(content ? t('正文已复制') : t('脚本已复制'))
+    } catch {
+      toast(t('复制失败，请手动选中复制'), { error: true })
+    }
   }
-  const fileDialog = () => setDesk({ dialog: {
-    title: content ? t('重新关联作品文件') : t('登记作品文件'),
-    submitLabel: content ? t('重新关联') : t('登记'),
-    initial: { relativePath: content?.relativePath ?? `works/${item.id}-${item.language ?? 'und'}.md`, language: content?.language ?? item.language ?? 'und' },
-    fields: [
-      { name: 'identity', type: 'hidden', label: t('作品身份：{id}', { id: item.id }) },
-      ...(content ? [
-        { name: 'root', type: 'hidden', label: t('Notes 目录：{path}', { path: content.notesRoot }) },
-        { name: 'language', type: 'hidden', label: t('作品语言：{language}', { language: content.language }) },
-      ] : [{ name: 'language', type: 'select', label: t('作品语言'), required: true, options: [
-        { value: 'zh', label: t('中文') }, { value: 'en', label: t('英文') }, { value: 'und', label: t('未知语言（und）') },
-      ] }]),
-      { name: 'relativePath', label: t('作品文件'), required: true, hint: t('填写作品所属 Notes 目录中的 works/*.md 路径，文件头的身份和语言须与此作品一致') },
-    ],
-    onSubmit: values => content ? relinkWorkFile(item.id, values.relativePath.trim()) : registerWorkFile(item.id, values.language, values.relativePath.trim()),
-  } })
+  const fileDialog = () => openWorkFileDialog(item)
+  const languages = content ? [content.language, ...Object.keys(item.otherLang ?? {}).filter(language => language !== content.language && item.otherLang[language]?.content)] : []
   // 选中一段，交给助手改
   const onMouseUp = () => {
     const selection = window.getSelection()
@@ -397,6 +536,7 @@ function ArticleTile({ item, open, onToggle, onView, tileRef }) {
     <>
       <header className="md-tile-head">
         <h2>{content ? t('正文') : t('脚本')}</h2>
+        {editor ? <span className="md-tile-meta">{t('{n} 字', { n: editorWords, s: plural(editorWords, '', 's') })}</span> : null}
         <span className="md-grow" />
         {content && ready ? <IconButton icon="spark" label={t('从本次修改提炼规则')} disabled={saving || Boolean(editor) || running} onClick={() => openWorkReviewDialog(item)} /> : null}
         <IconButton icon="link" label={content ? t('重新关联作品文件') : t('登记作品文件')} disabled={saving} onClick={fileDialog} />
@@ -404,23 +544,23 @@ function ArticleTile({ item, open, onToggle, onView, tileRef }) {
         {editor ? (
           <>
             <IconButton icon="close" label={t('取消修改并重新读取')} disabled={saving} onClick={cancelEdit} />
-            <button type="button" className="md-btn is-small" disabled={saving} onClick={save}><Icon name="check" size={13} />{saving ? t('保存中…') : t('保存')}</button>
+            <button type="button" className="md-btn is-small" title={t('保存（⌘S / Ctrl+S）')} disabled={saving} onClick={save}><Icon name="check" size={13} />{saving ? t('保存中…') : t('保存')}</button>
           </>
         ) : ready && (content || article) ? (
           <>
             <IconButton icon="edit" label={t('直接修改')} onClick={beginEdit} />
-            <IconButton icon="copy" label={content ? t('复制正文') : t('复制脚本')} onClick={copy} />
+            {!done ? <IconButton icon="copy" label={content ? t('复制正文') : t('复制脚本')} onClick={copy} /> : null}
             <IconButton icon={open ? 'close' : 'expand'} label={open ? t('收起') : t('放大阅读')} onClick={onToggle} />
           </>
         ) : null}
       </header>
       {content ? <div className="md-note-reference"><span title={content.notesRoot}>{content.relativePath}</span><span>{t('保存在 Wiki')}</span>
-        {Object.values(item.otherLang ?? {}).some(variant => variant.content) ? <select aria-label={t('作品语言')} value={content.language} disabled={saving || Boolean(editor) || running || !ready} onChange={async event => {
+        {languages.length > 1 ? <select aria-label={t('作品语言')} value={content.language} disabled={saving || Boolean(editor) || running || !ready} onChange={async event => {
           setSaving(true)
           try { await selectWorkLanguage(item.id, event.target.value, content) } catch (error) { toast(error.message, { error: true }) }
           finally { setSaving(false) }
         }}>
-          {[content.language, ...Object.keys(item.otherLang ?? {}).filter(language => item.otherLang[language].content)].map(language => <option key={language} value={language}>{t(language === 'zh' ? '中文' : language === 'en' ? '英文' : '未知语言（und）')}</option>)}
+          {languages.map(language => <option key={language} value={language}>{t(language === 'zh' ? '中文' : language === 'en' ? '英文' : '未知语言（und）')}</option>)}
         </select> : null}
       </div> : null}
       {content && !ready ? <div className="md-note-status" role="alert"><p className="md-setup-note is-error">{content.error}</p>
@@ -431,7 +571,19 @@ function ArticleTile({ item, open, onToggle, onView, tileRef }) {
         {saveError ? <button type="button" className="md-link-btn" onClick={() => setDesk({ notesRecovery: true })}>{t('核对保留版本或重试保存')}</button> : null}
       </div> : null}
       {editor ? (
-        <textarea className="md-article-edit" aria-label={content ? t('正文') : t('脚本')} value={editor.text} disabled={saving} onChange={e => setEditor(current => ({ ...current, text: e.target.value }))} />
+        <textarea
+          className="md-article-edit"
+          aria-label={content ? t('正文') : t('脚本')}
+          value={editor.text}
+          disabled={saving}
+          onChange={e => setEditor(current => ({ ...current, text: e.target.value }))}
+          onKeyDown={(event) => {
+            if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 's') {
+              event.preventDefault()
+              save()
+            }
+          }}
+        />
       ) : article ? (
         <div className="md-article-scroll" ref={scroller} onMouseUp={onMouseUp} onScroll={() => setPicked(null)}>
           <h1 className="md-article-title">{displayTitle}</h1>
@@ -670,39 +822,53 @@ function ManuscriptDetails({ item }) {
   }
   const savePublishedUrl = async (event) => {
     event.preventDefault()
-    const clean = pubUrl.trim()
-    await dispatchOps([{ op: 'update_item', id: item.id, publishedUrl: clean || null }], { label: t('保存发布链接') })
+    const parsed = normalizePublishedUrl(pubUrl)
+    if (parsed.error) {
+      toast(t('发布链接无效，请输入完整的 http:// 或 https:// 网址'), { error: true })
+      return
+    }
+    setPubUrl(parsed.value || '')
+    await dispatchOps([{ op: 'update_item', id: item.id, publishedUrl: parsed.value }], { label: t('保存发布链接') })
   }
+  const safePublishedUrl = item.publishedUrl ? normalizePublishedUrl(item.publishedUrl).value ?? null : null
   const sources = (item.noteMetadata?.sources ?? item.production?.sources ?? []).map((source, index) => ({ source, index })).filter(({ source }) => source.title || source.label || source.reference || source.url)
   const media = [item.production?.cover, ...item.production?.images ?? [], ...item.production?.shots ?? []].filter(Boolean)
   const selected = media.filter(row => row.status !== 'skipped')
-  const hasWikiOrMedia = sources.some(({ source }) => Boolean(source.reference)) || [item.production?.cover, ...(item.production?.images ?? [])].some(a => a?.status === 'done' && a?.mediaId)
+  const hasWikiOrMedia = sources.some(({ source }) => Boolean(source.reference)) || [item.production?.cover, ...(item.production?.images ?? [])].some(a => a?.status === 'done' && (a?.media?.id || a?.mediaId))
   return <div className="md-note-status">
     {item.production?.completionKey ? <p role="status">{t(hasManuscriptEdits(item) ? '改稿已保存' : '正文已完成')}{selected.length ? ` · ${t('图片完成 {done}/{total}', { done: selected.filter(row => row.status === 'done').length, total: selected.length })}` : ''}</p>
       : item.body && <p>{t('草稿已保存')}</p>}
-    <div className="md-wiki-studio-bar">
-      <button type="button" className="md-btn is-small" onClick={() => setDesk({ wikiPicker: { mode: 'attach', workId: item.id } })}>
-        <Icon name="book" size={13} />{t('关联 Wiki 页面')}
-      </button>
+    <div className="md-wiki-studio-groups">
+      <div className="md-wiki-studio-group" role="group" aria-label={t('Wiki 协作')}>
+        <span className="md-wiki-group-label">{t('Wiki 协作')}</span>
+        <div className="md-wiki-studio-bar">
+          <button type="button" className="md-btn is-small" onClick={() => setDesk({ wikiPicker: { mode: 'attach', workId: item.id } })}>
+            <Icon name="book" size={13} />{t('关联 Wiki 页面')}
+          </button>
+          {item.content ? (
+            <button type="button" className="md-btn is-small" disabled={busy || !hasWikiOrMedia} onClick={bundleToWiki}>
+              {t('写入配图与关联')}
+            </button>
+          ) : null}
+          {item.content ? (
+            <button type="button" className="md-btn is-small" disabled={busy} onClick={() => setDesk({ wikiPromote: { workId: item.id } })}>
+              {t('沉淀到 Wiki')}
+            </button>
+          ) : null}
+        </div>
+      </div>
       {item.content ? (
-        <button type="button" className="md-btn is-small" disabled={busy || !hasWikiOrMedia} onClick={bundleToWiki}>
-          {t('写入配图与关联')}
-        </button>
-      ) : null}
-      {item.content ? (
-        <button type="button" className="md-btn is-small" disabled={busy} onClick={() => setDesk({ wikiPromote: { workId: item.id } })}>
-          {t('沉淀到 Wiki')}
-        </button>
-      ) : null}
-      {item.content ? (
-        <button type="button" className="md-btn is-small" disabled={busy} onClick={() => openFeedbackDialog({ items, item })}>
-          {t('记录反馈')}
-        </button>
-      ) : null}
-      {item.content ? (
-        <button type="button" className="md-btn is-small" disabled={busy} onClick={loadBlogEntry}>
-          {t('博客选稿 JSON')}
-        </button>
+        <div className="md-wiki-studio-group" role="group" aria-label={t('发布与复盘')}>
+          <span className="md-wiki-group-label">{t('发布与复盘')}</span>
+          <div className="md-wiki-studio-bar">
+            <button type="button" className="md-btn is-small" disabled={busy} onClick={() => openFeedbackDialog({ items, item })}>
+              {t('记录反馈')}
+            </button>
+            <button type="button" className="md-btn is-small" disabled={busy} onClick={loadBlogEntry}>
+              {t('博客选稿 JSON')}
+            </button>
+          </div>
+        </div>
       ) : null}
     </div>
     {item.content ? (
@@ -716,7 +882,7 @@ function ManuscriptDetails({ item }) {
         <button type="submit" className="md-btn is-small" disabled={pubUrl.trim() === (item.publishedUrl || '')}>
           {t('保存链接')}
         </button>
-        {item.publishedUrl ? <a className="md-link-btn md-nowrap" href={item.publishedUrl} target="_blank" rel="noreferrer">{t('打开')}</a> : null}
+        {safePublishedUrl ? <a className="md-link-btn md-nowrap" href={safePublishedUrl} target="_blank" rel="noreferrer">{t('打开')}</a> : null}
       </form>
     ) : null}
     {blogData ? (
@@ -823,8 +989,19 @@ export function Studio({ openSession, retainSession, SessionProvider, renderSlot
           intro={false}
         />
       </div>
-      <button type="button" className="md-chat-toggle" aria-label={t('打开对话')} onClick={() => setDesk(s => ({ studioDock: !s.studioDock }))}><Icon name="chat" size={16} /></button>
-      <Sheet key={item.id} item={item} choices={choices} />
+      {chatOpen ? <div className="md-studio-backdrop" aria-hidden="true" onClick={() => setDesk({ studioDock: false })} /> : null}
+      <div className="md-studio-body">
+        <header className="md-studio-bar">
+          <button type="button" className="md-pill is-small" onClick={closeItem}>
+            <Icon name="chevL" size={14} />{t('返回灵感')}
+          </button>
+          <span className="md-studio-bar-title" title={item.title}>{item.title}</span>
+          <button type="button" className={`md-pill is-small ${chatOpen ? 'is-primary' : ''}`} aria-pressed={Boolean(chatOpen)} onClick={() => setDesk(s => ({ studioDock: !s.studioDock }))}>
+            <Icon name="chat" size={14} />{chatOpen ? t('收起助手') : t('作品助手')}
+          </button>
+        </header>
+        <Sheet key={item.id} item={item} choices={choices} />
+      </div>
     </div>
   )
 }

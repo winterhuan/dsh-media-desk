@@ -17,8 +17,51 @@ import css from './styles.css'
 import { lang, subscribeLang, t, useLang } from './i18n.js'
 import { updateUrl, useVersionInfo } from './version.js'
 import { Dialog, FormDialog, Icon, IconButton, Toast } from './ui.jsx'
+import { noteParts } from './util.js'
 
 const PANEL_ID = 'media-desk'
+const STYLE_ID = 'media-desk-styles'
+let styleInjected = false
+
+/** 样式只在模块加载时向 <head> 注入一次，避免工作台每次渲染都重新解析整份 CSS。 */
+function injectStyles() {
+  if (styleInjected || typeof document === 'undefined') return
+  styleInjected = true
+  if (document.getElementById(STYLE_ID)) return
+  const style = document.createElement('style')
+  style.id = STYLE_ID
+  style.textContent = css
+  document.head.appendChild(style)
+}
+if (typeof document !== 'undefined') injectStyles()
+
+class ErrorBoundary extends React.Component {
+  constructor(props) {
+    super(props)
+    this.state = { error: null }
+  }
+
+  static getDerivedStateFromError(error) {
+    return { error }
+  }
+
+  componentDidUpdate(prevProps) {
+    if (this.state.error && prevProps.resetKey !== this.props.resetKey) this.setState({ error: null })
+  }
+
+  render() {
+    if (this.state.error) {
+      const message = this.state.error?.message || String(this.state.error)
+      return (
+        <div className="md-page">
+          <p className="md-muted">{t('这里出了点问题：{error}', { error: message })}</p>
+          <button type="button" className="md-btn" onClick={() => this.setState({ error: null })}>{t('重试')}</button>
+        </div>
+      )
+    }
+    return this.props.children
+  }
+}
 
 // navKey：同一个中文在别处意思不同（单数的“灵感”“风格”），英文导航另查一条
 const NAV = [
@@ -55,7 +98,8 @@ function CaptureDialog() {
     } else if (tab === 'quote' || tab === 'text') {
       const value = text.trim()
       if (value) {
-        await dispatchOps([{ op: 'add_item', kind: tab === 'quote' ? 'quote' : 'note', title: tab === 'quote' ? value : value.split(/[。！？\n]|[.!?](?=\s|$)/)[0].slice(0, 40), body: tab === 'quote' ? '' : value }], { label: t('记下灵感') })
+        const parts = noteParts(value)
+        await dispatchOps([{ op: 'add_item', kind: tab === 'quote' ? 'quote' : 'note', title: tab === 'quote' ? value : parts.title, body: tab === 'quote' ? '' : parts.body }], { label: t('记下灵感') })
         close()
       }
     }
@@ -118,7 +162,7 @@ function SampleBadge() {
       dialog: {
         title: t('清空示例数据'),
         submitLabel: t('清空'),
-        fields: [],
+        fields: [{ name: 'notice', type: 'hidden', label: t('会移除所有示例灵感、风格、规则与反馈数据，你自己的内容不会受影响。') }],
         onSubmit: () => dispatchOps([{ op: 'clear_samples' }], { label: t('清空示例数据') }),
       },
     })}>{t('示例数据 · 清空')}</button>
@@ -130,13 +174,20 @@ function Desk({ openSession, retainSession, SessionProvider, renderSlot, initial
   useLang()
   const ready = useDesk(s => Boolean(s.state))
   const error = useDesk(s => s.error)
+  const syncError = useDesk(s => s.syncError)
   const view = useDesk(s => s.view)
+  const focusId = useDesk(s => s.focusId)
   const dockOpen = useDesk(s => s.dockOpen)
   const rootRef = React.useRef(null)
   const [width, setWidth] = React.useState(1600)
   const narrow = width < 1020
 
-  React.useEffect(() => { loadDesk(); return watchDesk() }, [])
+  React.useEffect(() => {
+    let alive = true
+    let stop = null
+    loadDesk().then(() => { if (alive) stop = watchDesk() })
+    return () => { alive = false; stop?.() }
+  }, [])
   // 窗口窄的时候对话栏会盖住内容，默认收起，需要时再打开
   React.useEffect(() => {
     if (narrow) setDesk({ dockOpen: false })
@@ -156,7 +207,6 @@ function Desk({ openSession, retainSession, SessionProvider, renderSlot, initial
   const Active = VIEWS[view] ?? HomeView
   return (
     <div className={`md-root ${narrow ? 'is-narrow' : ''} ${width < 780 ? 'is-compact' : ''} ${showDock ? 'has-dock' : ''}`} ref={rootRef}>
-      <style>{css}</style>
       <div className="md-ambient" aria-hidden="true"><i /><i /><i /></div>
       <div className="md-main">
         <header className="md-topbar" data-window-drag="">
@@ -166,6 +216,7 @@ function Desk({ openSession, retainSession, SessionProvider, renderSlot, initial
             ))}
           </nav>
           <span style={{ flex: 1 }} />
+          {syncError ? <button type="button" className="md-sync-error" role="status" title={syncError} onClick={loadDesk}>{t('同步中断，显示的是上次数据')}</button> : null}
           {ready ? <SampleBadge /> : null}
           {ready ? <IconButton icon="book" label={t('从 Wiki 选题')} onClick={() => setDesk({ wikiPicker: { mode: 'create' } })} /> : null}
           {ready ? <IconButton icon="save" label={t('恢复保存与迁移')} onClick={() => setDesk({ notesRecovery: true })} /> : null}
@@ -177,9 +228,13 @@ function Desk({ openSession, retainSession, SessionProvider, renderSlot, initial
         <main className="md-content" key={view}>
           {error ? (
             <div className="md-page"><p className="md-muted">{t('工作台加载失败：{error}', { error })}</p><button type="button" className="md-btn" onClick={loadDesk}>{t('重试')}</button></div>
-          ) : ready ? <Active /> : <div className="md-loading"><span className="md-shimmer">{t('正在铺开灵感…')}</span></div>}
+          ) : ready ? <ErrorBoundary resetKey={view}><Active /></ErrorBoundary> : <div className="md-loading"><span className="md-shimmer">{t('正在铺开灵感…')}</span></div>}
         </main>
-        {ready ? <Studio openSession={openSession} retainSession={retainSession} SessionProvider={SessionProvider} renderSlot={renderSlot} initializeDraft={initializeDraft} /> : null}
+        {ready ? (
+          <ErrorBoundary resetKey={focusId}>
+            <Studio openSession={openSession} retainSession={retainSession} SessionProvider={SessionProvider} renderSlot={renderSlot} initializeDraft={initializeDraft} />
+          </ErrorBoundary>
+        ) : null}
       </div>
       {ready && showDock ? <ChatDock openSession={openSession} retainSession={retainSession} SessionProvider={SessionProvider} renderSlot={renderSlot} initializeDraft={initializeDraft} /> : null}
       {ready ? <CaptureDialog /> : null}

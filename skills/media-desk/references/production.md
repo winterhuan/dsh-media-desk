@@ -16,11 +16,11 @@ Write a complete Markdown article in natural paragraphs, or a spoken script with
 
 沿作品选定的唯一风格基座写作：当作品选定的是 Wiki 写作技能（`skill:article-writer`、`skill:human-writing`、`skill:khazix-writer` 等）时，独占遵循该技能，不与内置风格卡或其他写作技能叠加；选用 `human-writing` 时，交稿前运行 `python3 .agents/skills/human-writing/scripts/check_prose.py <作品路径>`（Windows 用 `python`）并清除所有硬禁令；选用 `khazix-writer` 时按其 `references/quality-check.md` 自检。未显式选定风格基座时默认按需读取 `article-writer`。保留作品体裁；局部修改不重走整篇研究。研究、写作与选定媒体连续推进，仅缺关键定位时追问。
 
-Agent 直接写入当前正文文件；若更新了 frontmatter 的 Wiki `sources`，同步维护 `wikiLinks`（`["[[path-without-md|标题]]"]`）以便 Obsidian 图谱即时可见。每条规则记录适用或不适用的判断及具体段落依据，不能把发现的违规留给用户修复。事实、引用与来源另行核对；完整结构和合法字段不证明语义正确。完成后运行文件校验，修复错误，再读取写后版本。用 media_desk_complete 提交 requestId、expectedContent、plan 与 result.sources/ruleChecks；标题及来源必须与文件一致，不提交正文副本。独立模式使用 commit source:file，见 plugin-adapter.md。完成回执立即生效，不依赖最后一条回复成功；没有回执的文件保留为草稿。首次接受固定 AI 原稿，后续编辑不更换它。
+Agent 直接写入当前正文文件；若更新了 frontmatter 的 Wiki `sources`，同步维护 `wikiLinks`（`["[[path-without-md|标题]]"]`）以便 Obsidian 图谱即时可见。每条规则记录适用或不适用的判断及具体段落依据，不能把发现的违规留给用户修复。事实、引用与来源另行核对；完整结构和合法字段不证明语义正确。完成后运行文件校验，修复错误，再读取写后版本。用 media_desk_complete 提交 requestId、expectedContent、plan 与 result.sources/ruleChecks；`expectedContent` 是 `{workId:{revision,sha256}}`，取写后重新读取的版本；标题及来源必须与文件一致，不提交正文副本。独立模式使用 commit source:file（先直接编辑已登记 Notes 文件，再 validate，最后传新 expectedContent 提交），见 plugin-adapter.md。完成回执立即生效，不依赖最后一条回复成功；没有回执的文件保留为草稿。首次接受固定 AI 原稿，后续编辑不更换它。
 
 ## 图片与分镜
 
-插件制作由完成接口提交媒体计划，运行时调度共用生图执行器，Agent 不重复生成。独立图片任务或用户要求修改图片时，将画面要求交给全局 [image-generation](../../image-generation/SKILL.md)。Media Desk 提供用途、正文对应关系和素材身份，生图技能执行生成或编辑并检查实际图像。
+插件制作由完成接口提交媒体计划，运行时调度共用生图执行器，Agent 不重复生成。独立图片任务或用户要求修改图片时，将画面要求交给全局 [image-generation](../../image-generation/SKILL.md)。Media Desk 提供用途、正文对应关系和素材身份，生图技能执行生成或编辑并检查实际图像。改用外置 image-generation 并由 `asset` 关联图片时，`begin` 必须显式传 `withImages: false`，避免 plugin 模式 Host 自动发起重复付费生图并导致 `asset` 409 冲突。
 
 - 封面有明确主体与构图，底部留出标题空间，默认无文字、无 logo。
 - 配图对应文章机制或场景，保持统一视觉语言。

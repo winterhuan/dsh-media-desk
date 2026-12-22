@@ -1,16 +1,27 @@
 // 一键成稿流水线：标题与画面规划 → 正文、封面、配图、分镜。
 // 任务在 Host 里跑，关掉页面也不会中断；每生成一张图就落盘一次。
+import { stat } from 'node:fs/promises'
+import { join } from 'node:path'
 import { shortCoverText } from './ai.js'
 import { tr } from './i18n.js'
 import { coverPrompt, figurePrompt, shotPrompt } from './images.js'
 import { newId } from './ops.js'
 import { imageReady } from './settings.js'
 import { stageInstructions } from './skill-driver.js'
-import { readWikiWritingSkills } from './wiki.js'
+import { findWikiWritingSkill, readWikiWritingSkills } from './wiki.js'
 
 const CONCURRENCY = 3
 const RETRY_WAIT_MS = [6000, 14000]
 const languageAt = (item, language) => language === undefined || item?.content?.language === language ? item : item?.otherLang?.[language]
+
+async function hasWikiLintScript(wikiRoot) {
+  if (!wikiRoot) return false
+  try {
+    return (await stat(join(wikiRoot, '.agents', 'skills', 'llm-wiki', 'scripts', 'wiki-lint.py'))).isFile()
+  } catch {
+    return false
+  }
+}
 
 function splitTitle(markdown, fallback) {
   const match = /^\s*#\s+(.+)\n?/.exec(markdown)
@@ -189,15 +200,20 @@ export class Producer {
     if (withImages !== undefined && typeof withImages !== 'boolean') throw Object.assign(new Error(tr('请选择是否生成图片')), { status: 400 })
     const state = await this.store.read()
     const work = state.items.find(row => row.id === id)
+    const wikiRoot = work?.content?.wikiRoot ?? this.store.notes?.wikiRoot
+    const hasLint = await hasWikiLintScript(wikiRoot)
     const linked = (work?.noteMetadata?.sources ?? []).map(row => row?.reference).filter(ref => typeof ref === 'string' && ref.trim())
     const wikiHint = linked.length
-      ? ` Start from the linked Wiki sources (${linked.slice(0, 8).join(', ')}) and their underlying raw sources before expanding via llm-wiki (use .agents/skills/llm-wiki/scripts/wiki-lint.py query when searching the Wiki for counterexamples and contested notes).`
-      : ' Use .agents/skills/llm-wiki/scripts/wiki-lint.py query when searching the bound Wiki for mechanisms, counterexamples and contested notes.'
+      ? (hasLint
+        ? ` Start from the linked Wiki sources (${linked.slice(0, 8).join(', ')}) and their underlying raw sources before expanding via llm-wiki (use .agents/skills/llm-wiki/scripts/wiki-lint.py query when searching the Wiki for counterexamples and contested notes).`
+        : ` Start from the linked Wiki sources (${linked.slice(0, 8).join(', ')}) and their underlying raw sources before expanding via llm-wiki when searching the Wiki for counterexamples and contested notes.`)
+      : (hasLint
+        ? ' Use .agents/skills/llm-wiki/scripts/wiki-lint.py query when searching the bound Wiki for mechanisms, counterexamples and contested notes.'
+        : ' Search index.md / _meta/topic-map.md in the bound Wiki for mechanisms, counterexamples and contested notes.')
     const effectiveStyleId = work?.styleId === undefined ? state.activeStyleId : work?.styleId
     let skillHint = ''
     if (typeof effectiveStyleId === 'string' && effectiveStyleId.startsWith('skill:')) {
-      const wikiRoot = work?.content?.wikiRoot ?? this.store.notes?.wikiRoot
-      const writingSkill = (await readWikiWritingSkills(wikiRoot)).find(row => row.id === effectiveStyleId)
+      const writingSkill = findWikiWritingSkill(await readWikiWritingSkills(wikiRoot), effectiveStyleId)
       if (writingSkill) {
         const parts = [`Use writing skill "${writingSkill.skillName}" (${writingSkill.skillPath}) exclusively as the prose style baseline; do not mix other writing skills or preset style cards.`]
         if (writingSkill.checkerScript) parts.push(`Before calling media_desk_complete, run "${writingSkill.checkerScript}" on the saved manuscript file and fix all reported hard failures.`)
@@ -281,10 +297,17 @@ export class Producer {
     const worker = async () => {
       while (next < targets.length && !job.controller.signal.aborted) {
         const target = targets[next++]
-        try { await (await this.regenerate(id, target))?.completion }
-        catch (error) {
+        if (job.controller.signal.aborted) break
+        try {
+          const task = await this.regenerate(id, target, { allowReviveCancelled: false })
+          if (job.controller.signal.aborted) break
+          await task?.completion
+        } catch (error) {
+          if (job.controller.signal.aborted) break
           await this.patch(id, production => {
-            if (production.attemptId === attemptId) Object.assign(assetAt(production, target), { status: 'failed', error: error.message })
+            const asset = assetAt(production, target)
+            if (!asset || production.attemptId !== attemptId || production.status === 'cancelled' || asset.status === 'cancelled') return
+            Object.assign(asset, { status: 'failed', error: error.message })
           })
         }
       }
@@ -395,16 +418,23 @@ export class Producer {
   }
 
   /** 生图服务限流（429）时等一会儿再试，最多再试两次；其他错误直接报。 */
-  async generateWithRetry(image, prompt, signal) {
+  async generateWithRetry(image, prompt, signal, options = {}) {
     for (let attempt = 0; ; attempt += 1) {
       try {
-        return await this.generate(image, prompt, { signal })
+        return await this.generate(image, prompt, { ...options, signal })
       } catch (err) {
-        const limited = err?.status === 429 || /429/.test(String(err?.message))
-        if (err.permanent || !limited || attempt >= RETRY_WAIT_MS.length || signal?.aborted) throw err
+        const limited = err?.status === 429 || (err?.status === undefined && /429/.test(String(err?.message)))
+        if (err?.permanent || err?.noResubmit || !limited || attempt >= RETRY_WAIT_MS.length || signal?.aborted) throw err
         await new Promise((resolve, reject) => {
-          const timer = setTimeout(resolve, RETRY_WAIT_MS[attempt] * (this.retryScale ?? 1))
-          signal?.addEventListener('abort', () => { clearTimeout(timer); reject(new Error('cancelled')) }, { once: true })
+          const onAbort = () => {
+            clearTimeout(timer)
+            reject(new Error('cancelled'))
+          }
+          const timer = setTimeout(() => {
+            signal?.removeEventListener('abort', onAbort)
+            resolve()
+          }, RETRY_WAIT_MS[attempt] * (this.retryScale ?? 1))
+          signal?.addEventListener('abort', onAbort, { once: true })
         })
       }
     }
@@ -424,7 +454,8 @@ export class Producer {
     })
     if (!prompt) return
     try {
-      const result = await this.generateWithRetry(settings.image, prompt, signal)
+      const kind = parseTarget(target)?.kind
+      const result = await this.generateWithRetry(settings.image, prompt, signal, kind ? { kind } : {})
       signal?.throwIfAborted()
       if (this.media) {
         await this.media.save(id, target, result, { attemptId, renderId })
@@ -443,7 +474,7 @@ export class Producer {
   }
 
   /** 单独重画一张；异步准备前领取目标，重复受理复用当前任务，准备失败释放目标。 */
-  async regenerate(id, target) {
+  async regenerate(id, target, { allowReviveCancelled = true } = {}) {
     if (this.closing) throw Object.assign(new Error(tr('Media Desk 正在关闭，请稍后重试')), { status: 503 })
     if (!parseTarget(target)) throw Object.assign(new Error(tr('目标无效')), { status: 400 })
     const key = `${id}:${target}`
@@ -463,10 +494,11 @@ export class Producer {
         controller.signal.throwIfAborted()
         if (next.attemptId !== production.attemptId) return
         if (next.status === 'cancelled') {
-          if (!next.completionKey) throw Object.assign(new Error(tr('成稿已取消，请重新开始')), { status: 409 })
+          if (!allowReviveCancelled || !next.completionKey) throw Object.assign(new Error(tr('成稿已取消，请重新开始')), { status: 409 })
           next.status = 'partial'
         }
-        assetAt(next, target).status = 'running'
+        const asset = assetAt(next, target)
+        if (asset) asset.status = 'running'
       })
       const completion = this.launch(() => this.renderAsset(id, target, settings, controller.signal, production.attemptId), id)
       const done = () => { release(); this.launch(() => this.complete(id, { attemptId: production.attemptId }), id) }
@@ -488,7 +520,7 @@ export class Producer {
     const state = await this.store.read()
     const production = state.items.find(row => row.id === id)?.production
     if (!production || this.jobs.has(id)) return
-    const stuck = !this.anyAssetActive(id) && [production.cover, ...production.images ?? [], ...production.shots ?? []].some(asset => asset?.status === 'running')
+    const stuck = !this.anyAssetActive(id) && [production.cover, ...production.images ?? [], ...production.shots ?? []].some(asset => ['pending', 'running'].includes(asset?.status))
     if (production.status !== 'running' && !stuck) return
     await this.patch(id, (next) => {
       if (next.status === 'running') {

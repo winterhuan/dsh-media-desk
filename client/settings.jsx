@@ -15,7 +15,7 @@ const PRESETS = [
   { id: 'bailian', label: '阿里云百炼', protocol: 'bailian', baseUrl: 'https://dashscope.aliyuncs.com', model: 'qwen-image-2.0-pro', size: '2688x1536', quality: '', extra: '' },
   { id: 'bailian-token', label: '百炼 Token Plan', protocol: 'bailian', baseUrl: 'https://token-plan.cn-beijing.maas.aliyuncs.com', model: 'qwen-image-3.0-pro', size: '1024x1024', quality: '', extra: '' },
   { id: 'wan', label: '百炼万相（异步）', protocol: 'wan', baseUrl: 'https://dashscope.aliyuncs.com', model: 'wan2.5-t2i-preview', size: '1280x1280', quality: '', extra: '' },
-  { id: 'custom', label: '其他自定义', baseUrl: '', model: '', size: '1024x1024', quality: '', extra: '' },
+  { id: 'custom', label: '其他自定义', protocol: 'openai', baseUrl: '', model: '', size: '1024x1024', quality: '', extra: '' },
 ]
 
 // 中文和 English 各用自己的语言写，切错了也认得出来
@@ -34,8 +34,11 @@ export function SettingsDialog() {
   const [sample, setSample] = React.useState(null)
   const [advanced, setAdvanced] = React.useState(false)
   const version = useVersionInfo()
+  const wasOpen = React.useRef(false)
   React.useEffect(() => {
-    if (!open || !settings) return
+    if (!open) { wasOpen.current = false; return }
+    if (wasOpen.current || !settings) return
+    wasOpen.current = true
     const { image } = settings
     setForm({ source: image.source ?? 'http', protocol: image.protocol ?? 'openai', language: settings.language ?? 'auto', baseUrl: image.baseUrl, model: image.model, apiKey: '', size: image.size, quality: image.quality, toolSize: image.toolSize ?? '1536x1024', toolQuality: image.toolQuality ?? '', extra: image.extra, exportDir: settings.exportDir ?? '', generateImages: settings.generateImages !== false, imageCount: settings.imageCount, shotCount: settings.shotCount })
     setSample(null)
@@ -48,7 +51,7 @@ export function SettingsDialog() {
     image: { source: form.source, protocol: form.protocol, baseUrl: form.baseUrl, model: form.model, apiKey: form.apiKey, size: form.size, quality: form.quality, toolSize: form.toolSize, toolQuality: form.toolQuality, extra: form.extra },
     exportDir: form.exportDir, generateImages: form.generateImages, imageCount: Number(form.imageCount), shotCount: Number(form.shotCount),
   })
-  const activePreset = PRESETS.find(p => p.baseUrl && p.baseUrl === form.baseUrl && (p.protocol ?? 'openai') === form.protocol)?.id ?? (form.baseUrl ? 'custom' : null)
+  const activePreset = PRESETS.find(p => p.id !== 'custom' && p.baseUrl && p.baseUrl === form.baseUrl && (p.protocol ?? 'openai') === form.protocol)?.id ?? 'custom'
   return (
     <Dialog title={t('设置')} onClose={close} width={520}>
       <form className="md-form" onSubmit={async (event) => {
@@ -102,6 +105,11 @@ export function SettingsDialog() {
           <span>{t('密钥')}{settings.image.hasKey ? t('（已保存，末四位 {hint}）', { hint: settings.image.keyHint }) : ''}</span>
           <input type="password" autoComplete="off" value={form.apiKey} onChange={e => set('apiKey', e.target.value)} placeholder={settings.image.hasKey ? t('留空表示不修改') : 'sk-…'} />
           <small>{t('只保存在这台电脑上，不会写进内容数据，也不会被打包或发给模型。')}</small>
+          {settings.image.hasKey ? (
+            <button type="button" className="md-link-btn" disabled={testing} onClick={async () => {
+              if (await saveSettings({ image: { clearKey: true } })) set('apiKey', '')
+            }}>{t('清除密钥')}</button>
+          ) : null}
         </label>
         </> : null}
         <div className="md-field">

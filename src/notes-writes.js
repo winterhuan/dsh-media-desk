@@ -11,6 +11,9 @@ import { historyDirectory } from './notes-paths.js'
 
 const hash = bytes => createHash('sha256').update(bytes).digest('hex')
 const failure = (code, message) => Object.assign(new Error(message), { code, status: 409 })
+const resolvedSha = (record, reference) => record.resolutions && Object.hasOwn(record.resolutions, reference.relativePath)
+  ? record.resolutions[reference.relativePath].sha256
+  : reference.sha256
 
 /** Persisted save proposals and publication records, owned by the Host's Store queue. */
 export class NotesWrites {
@@ -272,7 +275,17 @@ export class NotesWrites {
       // A later navigation refresh incorporates the restored editor version; earlier inodes stay retained.
       if (entry.kind === 'index' && saved !== record) continue
       for (const reference of entry.displacements ?? []) {
-        const expected = saved.resolutions?.[reference.relativePath]?.sha256 ?? reference.sha256
+        const expected = resolvedSha(saved, reference)
+        if (expected === null) {
+          try {
+            const actual = hash(this.store.notes.readBytesSync(reference))
+            if (actual !== null) throw failure('notes/displaced-conflict', tr('外部编辑器修改了保留版本，请先核对冲突再保存'))
+          } catch (error) {
+            if (error.code === 'notes/missing') continue
+            throw error
+          }
+          continue
+        }
         if (hash(this.store.notes.readBytesSync(reference)) !== expected) {
           throw failure('notes/displaced-conflict', tr('外部编辑器修改了保留版本，请先核对冲突再保存'))
         }
@@ -300,7 +313,7 @@ export class NotesWrites {
         for (const reference of references) {
           const bytes = await this.bytes(reference)
           const observedSha256 = bytes ? hash(bytes) : null
-          const expectedSha256 = record.resolutions?.[reference.relativePath]?.sha256 ?? reference.sha256
+          const expectedSha256 = resolvedSha(record, reference)
           if (observedSha256 !== expectedSha256) {
             let identity = reference.relativePath
             if (bytes) { const info = await lstat(join(reference.notesRoot, reference.relativePath)); identity = `${entry.subjectId ?? entry.workId}:${entry.language ?? entry.kind}:${info.dev}:${info.ino}:${observedSha256}` }
@@ -339,6 +352,12 @@ export class NotesWrites {
       if (record.files.length && record.files.every(entry => entry.kind === 'index')) continue
       const receipt = this.store.state.receipts?.find(row => row.id === record.id)
       if (receipt) { record.status = 'accepted'; continue }
+      if (record.status === 'accepted') continue
+      // A crash between rename and restore leaves an accepted preimage recorded as restoration; restore it
+      // before considering candidate/conflict skips so the primary file is never permanently lost.
+      for (const entry of record.files) {
+        if (entry.restoration && !await this.bytes(entry.after)) await this.restore(entry)
+      }
       if (['candidate', 'conflict', 'rejected'].includes(record.status) || record.requiresValidation) continue
       const published = await Promise.all(record.files.map(async entry => {
         const primary = await this.bytes(entry.after)

@@ -16,9 +16,20 @@ export function apply(ctx) {
     text: `Media Desk is driven by the bundled skill at ${skillEntry}.\n${skillInstructions()}` })
   const work = ctx.mediaDesk.nativeWork
   work.attach(ctx)
-  const parse = (text, limit) => {
-    if (text.length > limit) throw new Error('JSON input exceeds its size limit')
-    return JSON.parse(text)
+  const parse = (value, limit, fieldName) => {
+    if (typeof value === 'string') {
+      if (value.length > limit) throw new Error(`${fieldName} exceeds its size limit (${limit} characters)`)
+      try {
+        return JSON.parse(value)
+      } catch (error) {
+        throw new Error(`Invalid JSON in ${fieldName}: ${error.message}`)
+      }
+    }
+    if (value && typeof value === 'object') {
+      if (JSON.stringify(value).length > limit) throw new Error(`${fieldName} exceeds its size limit (${limit} characters)`)
+      return value
+    }
+    throw new Error(`${fieldName} must be a JSON string or object/array`)
   }
   const register = (name, description, parameters, execute) => ctx.tools.register(defineTool({
     name, description, parameters,
@@ -36,11 +47,11 @@ export function apply(ctx) {
     file_path: { type: 'string', required: true, description: 'Absolute path of the edited work, material or preference file. A work Session checks its own work and material; the global assistant also checks writing preferences and new proposals under notes/preferences/rules. Historical snapshots are not editable files.' },
   }, (args, exec) => work.validate(exec, args))
   register('media_desk_edit', 'Change workflow state, scheduling, metrics or production descriptions and return save receipts. Edit registered Markdown with native file tools, then media_desk_validate. Accept production with media_desk_complete. Writing rules require user review.', {
-    operations: { type: 'string', required: true, description: 'JSON array of 1–24 workflow operations, maximum 200000 characters: update_item for operational fields, per-work styleId, captureStatus/captureError and reviewPath, schedule_item, set_status, delete_item, revise_production; global assistant also supports add_item, add/delete_skill, add/delete_style, set_style, add_metric, update_metric, delete_metric (id for edits/deletes, platform, itemId?, date?, note?, nonnegative integer views/likes/comments/shares/saves, cumulative true for work totals), add/update/delete_person, add/update/delete_angle. add_skill: name, rule, evidence, scope, optional before, after, relatedRuleId; status proposed for user review. revise_production: id, attemptId from production, revision {coverText, cover{prompt}, images[{no,caption,prompt}], shots[{no,shot,visual,voice,seconds,prompt}]}. Numbers are 1-based; seconds 1–60; up to 8 images and 24 shots. CoverText/caption/shot/visual/voice/prompt limits are 24/40/12/200/200/1200 characters. Returns redrawTargets for explicit media_desk_produce redraw. Other fields match media_desk_read.' },
-    expectedContent: { type: 'string', description: 'JSON object mapping work identities to their current content versions from media_desk_read. Required for edits to a registered work.' },
-    expectedPreferences: { type: 'string', description: 'JSON object mapping style:<id> or rule:<id> to its content version from media_desk_read preferences. Required for updating or deleting registered preferences.' },
+    operations: { oneOf: [{ type: 'string' }, { type: 'array', items: { type: 'object', additionalProperties: true } }], required: true, description: 'JSON array of 1–24 workflow operations, maximum 200000 characters: update_item for operational fields, per-work styleId, captureStatus/captureError and reviewPath, schedule_item, set_status, save_draft, update_production, delete_item, revise_production; global assistant also supports add_item, add_skill, update_skill, delete_skill, add_style, update_style, delete_style, set_style, add_metric, update_metric, delete_metric (id for edits/deletes, platform, itemId?, date?, note?, nonnegative integer views/likes/comments/shares/saves, cumulative true for work totals), add/update/delete_person, add/update/delete_angle. add_skill: name, rule, evidence, scope, optional before, after, relatedRuleId; status proposed for user review. revise_production: id, attemptId from production, revision {coverText, cover{prompt}, images[{no,caption,prompt}], shots[{no,shot,visual,voice,seconds,prompt}]}. Numbers are 1-based; seconds 1–60; up to 8 images and 24 shots. CoverText/caption/shot/visual/voice/prompt limits are 24/40/12/200/200/1200 characters. Returns redrawTargets for explicit media_desk_produce redraw. Other fields match media_desk_read.' },
+    expectedContent: { oneOf: [{ type: 'string' }, { type: 'object', additionalProperties: true }], description: 'JSON object mapping work identities to their current content versions from media_desk_read. Required for edits to a registered work.' },
+    expectedPreferences: { oneOf: [{ type: 'string' }, { type: 'object', additionalProperties: true }], description: 'JSON object mapping style:<id> or rule:<id> to its content version from media_desk_read preferences. Required for updating or deleting registered preferences.' },
     resultId: { type: 'string', description: 'Optional stable operation identity, at most 100 characters. Reuse it with identical arguments to recover the existing receipt.' },
-  }, (args, exec) => work.edit(exec, { ...args, operations: parse(args.operations, 200000), expectedContent: args.expectedContent ? parse(args.expectedContent, 20000) : {}, expectedPreferences: args.expectedPreferences ? parse(args.expectedPreferences, 20000) : {} }))
+  }, (args, exec) => work.edit(exec, { ...args, operations: parse(args.operations, 200000, 'operations'), expectedContent: args.expectedContent ? parse(args.expectedContent, 20000, 'expectedContent') : {}, expectedPreferences: args.expectedPreferences ? parse(args.expectedPreferences, 20000, 'expectedPreferences') : {} }))
   register('media_desk_produce', 'Start a production attempt, redraw one image or cancel owned production. The Host retains accepted work and returns immediately after admission.', {
     action: { type: 'string', required: true, enum: ['start', 'redraw', 'cancel'] },
     id: { type: 'string', required: true, description: 'Work identity owned by this Session, or selected by the global assistant.' },
@@ -60,14 +71,14 @@ export function apply(ctx) {
   })
   register('media_desk_complete', 'Accept a saved manuscript and schedule its selected media. The exact file version is accepted immediately; retries return the existing receipt. Save and validate the file first.', {
     requestId: { type: 'string', required: true, description: 'Production identity returned by media_desk_read stage.id.' },
-    expectedContent: { type: 'string', required: true, description: 'JSON map from work id to saved content version, obtained after writing the file.' },
-    plan: { type: 'string', required: true, description: 'JSON: title, coverText, cover prompt, facts[], outline[], characters, images[{caption,anchor,prompt}], shots[{shot,visual,voice,seconds,prompt}]. Use only needed media, at most 8 illustrations and 24 shots. Articles usually have no shots.' },
-    result: { type: 'string', required: true, description: 'JSON: sources[{title,reference,date,limitations,url?}], ruleChecks[{id,status,reason}]. Sources must match the saved file. Check every frozen rule with pass or not-applicable and a concrete reason. No article field.' },
-  }, (args, exec) => work.completeFile(exec, { requestId: args.requestId, expectedContent: parse(args.expectedContent, 20000), plan: parse(args.plan, 200000), result: parse(args.result, 200000) }))
+    expectedContent: { oneOf: [{ type: 'string' }, { type: 'object', additionalProperties: true }], required: true, description: 'JSON map from work id to saved content version, obtained after writing the file.' },
+    plan: { oneOf: [{ type: 'string' }, { type: 'object', additionalProperties: true }], required: true, description: 'JSON: title, coverText, cover prompt, facts[], outline[], characters, images[{caption,anchor,prompt}], shots[{shot,visual,voice,seconds,prompt}]. Use only needed media, at most 8 illustrations and 24 shots. Articles usually have no shots.' },
+    result: { oneOf: [{ type: 'string' }, { type: 'object', additionalProperties: true }], required: true, description: 'JSON: sources[{title,reference,date,limitations,url?}], ruleChecks[{id,status,reason}]. Sources must match the saved file. Check every frozen rule with pass or not-applicable and a concrete reason. No article field.' },
+  }, (args, exec) => work.completeFile(exec, { requestId: args.requestId, expectedContent: parse(args.expectedContent, 20000, 'expectedContent'), plan: parse(args.plan, 200000, 'plan'), result: parse(args.result, 200000, 'result') }))
   register('media_desk_submit_result', 'Resume a legacy structured stage only when media_desk_read returns kind plan, article, style or rules. New production uses media_desk_complete. Legacy acceptance requires the owned turn to finish successfully.', {
     stageId: { type: 'string', required: true, description: 'Current owned stage identity from media_desk_read.' },
-    result: { type: 'string', required: true, description: 'JSON object, at most 200000 characters. plan: title, coverText, facts[], outline[], cover (nonempty image-prompt string), characters, images[{caption,anchor,prompt}], shots[{shot,visual,voice,seconds,prompt}], sources[]. facts: at most 8; outline: at most 6; images and shots: exactly stage.settings.imageCount and stage.settings.shotCount, even when imageReady is false; article: article, sources[], ruleChecks[{id,status,reason}] for every frozen writing rule, status pass or not-applicable, reason a concrete passage or scope explanation; fix violations before submitting. style: name, summary, tone, sentences, opening, structure, logic, story, flow, words[], avoid[], samples[]; rules: ruleFiles[{id,sha256}] from directly written, validated proposal files and pendingReview[string] for unconfirmed suggestions, each at most 24. Each source has title, reference, date and limitations.' },
-  }, (args, exec) => work.submit(exec, { stageId: args.stageId, result: parse(args.result, 200000) }))
+    result: { oneOf: [{ type: 'string' }, { type: 'object', additionalProperties: true }], required: true, description: 'JSON object, at most 200000 characters. plan: title, coverText, facts[], outline[], cover (nonempty image-prompt string), characters, images[{caption,anchor,prompt}], shots[{shot,visual,voice,seconds,prompt}], sources[]. facts: at most 8; outline: at most 6; images and shots: exactly stage.settings.imageCount and stage.settings.shotCount, even when imageReady is false; article: article, sources[], ruleChecks[{id,status,reason}] for every frozen writing rule, status pass or not-applicable, reason a concrete passage or scope explanation; fix violations before submitting. style: name, summary, tone, sentences, opening, structure, logic, story, flow, words[], avoid[], samples[]; rules: ruleFiles[{id,sha256}] from directly written, validated proposal files and pendingReview[string] for unconfirmed suggestions, each at most 24. Each source has title, reference, date and limitations.' },
+  }, (args, exec) => work.submit(exec, { stageId: args.stageId, result: parse(args.result, 200000, 'result') }))
   ctx.systemPrompt.context({
     name: 'media-desk:association', order: 60, required: true, interpolate: false,
     text: ({ agent }) => {

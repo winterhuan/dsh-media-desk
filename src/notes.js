@@ -343,15 +343,23 @@ export class Notes {
   async keepSource(item, body) {
     if (item.sourceContent || !body) return
     const id = `${item.id}-${item.content.language}-source`
-    const relativePath = `materials/${encodeURIComponent(id)}.md`
+    let relativePath = `materials/${encodeURIComponent(id)}.md`
     const metadata = { format: 1, kind: 'material', id, workId: item.id, title: item.title, language: item.language ?? 'und',
       scope: item.imported ? 'saved-post' : 'idea', ...(item.source ? { source: item.source } : {}), ...(item.url ? { url: item.url } : {}),
       ...(item.createdAt ? { originalCreatedAt: item.createdAt } : {}), registeredAt: new Date().toISOString() }
     const bytes = `---\n${stringify(metadata)}---\n\n${body}`
-    const path = join(item.content.notesRoot, relativePath)
-    await this.createDirectory(item.content.notesRoot, 'materials')
-    await writeFile(path, bytes, { mode: 0o600, flag: 'wx' })
-    item.sourceContent = { id, wikiRoot: item.content.wikiRoot, notesRoot: item.content.notesRoot, relativePath, revision: 1, sha256: fingerprint(bytes), status: 'ready', scope: metadata.scope }
+    const root = item.content.notesRoot
+    await this.createDirectory(root, 'materials')
+    try { await writeFile(join(root, relativePath), bytes, { mode: 0o600, flag: 'wx' }) }
+    catch (error) {
+      if (error.code !== 'EEXIST') throw error
+      const existing = await this.readBytes({ notesRoot: root, relativePath })
+      if (fingerprint(existing) !== fingerprint(bytes)) {
+        relativePath = unusedPath(root, 'materials', id, '.md', id)
+        await writeFile(join(root, relativePath), bytes, { mode: 0o600, flag: 'wx' })
+      }
+    }
+    item.sourceContent = { id, wikiRoot: item.content.wikiRoot, notesRoot: root, relativePath, revision: 1, sha256: fingerprint(bytes), status: 'ready', scope: metadata.scope }
   }
 
   async captureDraft(item, format, draft) {
@@ -716,9 +724,9 @@ export class Notes {
   /** Validate an explicitly selected replacement; changes only the registered reference. */
   async relink(item, relativePath) {
     const reference = { ...item.content, relativePath }
-    const { metadata, body, sha256 } = await this.readWork(reference, item.id)
+    const { metadata, body, sha256, bytes } = await this.readWork(reference, item.id)
     item.content = { ...reference, sha256, revision: reference.revision + 1, status: 'ready' }
-    item.content.snapshot = await this.saveSnapshot(item.content, item.id, (await this.readWork(item.content, item.id)).bytes)
+    item.content.snapshot = await this.saveSnapshot(item.content, item.id, bytes)
     delete item.content.code
     delete item.content.error
     this.project(item, metadata, body)
