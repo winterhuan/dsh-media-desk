@@ -137,7 +137,7 @@ pnpm test
 ## 进一步阅读
 
 - [上游项目](https://github.com/woniuniuniu/dsh-media-desk)与[使用指南](GUIDE.zh.md)。
-- [DSH Creative 交接](https://github.com/winterhuan/dsh-creative/blob/develop/HANDOFF.md)说明子模块归属和 profile 操作。
+- [DSH Creative 工作区参考](https://github.com/winterhuan/dsh-creative/blob/develop/docs/developer/workspace.zh.md)说明子模块归属和 profile 操作。
 - [MIT 许可](LICENSE)，包含上游版权声明。
 
 <a id="model-experience"></a>

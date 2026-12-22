@@ -137,7 +137,7 @@ The [native runtime fixture](test/fixtures/native-runtime.js) installs an isolat
 ## Further Exploration
 
 - [Upstream project](https://github.com/woniuniuniu/dsh-media-desk) and [user guide](GUIDE.md).
-- [DSH Creative handoff](https://github.com/winterhuan/dsh-creative/blob/develop/HANDOFF.md) for submodule ownership and profile operations.
+- [DSH Creative workspace reference](https://github.com/winterhuan/dsh-creative/blob/develop/docs/developer/workspace.md) for submodule ownership and profile operations.
 - [MIT license](LICENSE), including the upstream copyright notice.
 
 <a id="model-experience"></a>
