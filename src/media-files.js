@@ -100,6 +100,14 @@ export class MediaFiles {
       const target = join(record.notesRoot, record.relativePath)
       await this.store.notes.createDirectory(record.notesRoot, dirname(record.relativePath))
       try { await copyFile(join(this.root, id, 'candidate' + record.ext), target, constants.COPYFILE_EXCL) } catch (error) {
+        if (error.code === 'EPERM' || error.code === 'EISDIR') {
+          let existing
+          try { existing = await lstat(target) } catch (statError) {
+            if (statError.code === 'ENOENT') throw error
+            throw statError
+          }
+          if (existing.isDirectory() || existing.isSymbolicLink()) throw failure('Notes media destination has changed')
+        }
         if (error.code !== 'EEXIST') throw error
         const existing = await lstat(target)
         if (existing.isSymbolicLink() || !existing.isFile() || fingerprint(await readFile(target)) !== record.sha256) throw failure('Notes media destination has changed')

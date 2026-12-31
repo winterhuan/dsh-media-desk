@@ -467,12 +467,14 @@ test('无效主文件拒绝成稿受理，不留下运行中的虚假任务', { 
 })
 
 test('不同 DSH home 的第二个 Host 不能初始化共用 Notes，其他原生 Session 仍可使用', { timeout: 180000 }, async t => {
-  const holder = await nativeRuntime(t)
+  let holder, contender
+  t.after(async () => { await Promise.all([holder?.stop(), contender?.stop()]) })
+  holder = await nativeRuntime(t)
   await holder.start()
   assert.equal((await holder.host('state')).status, 200)
   assert.equal((await holder.host('ops', { ops: [{ op: 'add_item', title: 'Owned current work', body: 'Keep this work.', language: 'en' }] })).status, 200)
   const before = await readdir(join(holder.wiki, 'notes'))
-  const contender = await nativeRuntime(t, { env: { DSH_HOME: join(holder.root, 'aaa-contender-home') } })
+  contender = await nativeRuntime(t, { env: { DSH_HOME: join(holder.root, 'aaa-contender-home') } })
   await contender.start([], { WIKI_PATH: holder.wiki })
   const rejected = await contender.host('state')
   assert.equal(rejected.status, 404)

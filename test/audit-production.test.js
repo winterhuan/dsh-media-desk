@@ -536,12 +536,12 @@ test('NativeSessions: reload clears on ENOENT, create failure without sessionId 
   }
   let createCalls = 0
   let shouldFailCreate = true
-  const workspace = { workspaceId: 'ws-1', path: wiki, sessionIds: ['sess-1'] }
+  const workspace = { workspaceId: 'ws-1', defaultEnvironmentId: 'env-1', sessionIds: ['sess-1'] }
   const agent = { session: { id: 'sess-1', header: { cwd: wiki } }, ctx: {}, model: { current: () => ({ provider: 'p', model: 'm' }) } }
   const services = {
     agentPresets: { resolve: async () => ({}), composedPreset: () => 'media-desk-creative' },
     workspaceController: { create: async () => ({ workspace }) },
-    workspaceRegistry: { get: () => workspace },
+    workspaceRegistry: { get: () => workspace, environments: { mainDirectory: id => id === 'env-1' ? wiki : undefined } },
     workingDirectory: { get: () => wiki },
     sessions: { flush: async () => true },
     sessionController: {

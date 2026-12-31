@@ -270,8 +270,9 @@ export class NativeSessions {
 
   checkAssociation(row, agent) {
     if (row.active === false || row.sessionId !== agent.session.id) throw failure('association/unbound', tr('此原生会话尚未绑定 Media Desk 对象，请从工作台打开会话'))
-    const workspace = this.service('workspaceRegistry').get(row.workspaceId)
-    if (!workspace?.sessionIds.includes(row.sessionId) || workspace.path !== row.wikiRoot
+    const registry = this.service('workspaceRegistry')
+    const workspace = registry.get(row.workspaceId)
+    if (!workspace?.sessionIds.includes(row.sessionId) || registry.environments.mainDirectory(workspace.defaultEnvironmentId) !== row.wikiRoot
       || agent.session.header.cwd !== row.wikiRoot
       || this.service('workingDirectory').get(agent.session) !== row.wikiRoot) {
       throw failure('association/workspace-changed', tr('会话工作区与作品关联不一致，请恢复原工作区后重试'))
